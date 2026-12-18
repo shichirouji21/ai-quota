@@ -1,0 +1,100 @@
+cabal-version:      3.0
+name:               nokori-meter
+version:            1.0.0
+synopsis:           Remaining AI quota and personal spend for Codex, GitHub Copilot and Claude
+description:
+  Nokori Meter (executable @nokori@) reports the usage windows, quotas and
+  personal spend of OpenAI Codex, GitHub Copilot and Claude, using the
+  logins of the vendors' own tools. It only reads: it never sends a prompt,
+  starts a conversation or changes remote state.
+homepage:           https://github.com/shichirouji21/nokori-meter
+license:            MIT
+license-file:       LICENSE
+author:             shichirouji21
+maintainer:         shichirouji21
+category:           Utility
+build-type:         Simple
+extra-doc-files:    README.md docs/output-contract.md
+tested-with:        GHC == 9.10.3
+
+common shared
+  default-language:   GHC2021
+  default-extensions: DerivingStrategies LambdaCase OverloadedStrings
+  ghc-options:        -Wall -Wcompat -Wincomplete-uni-patterns -Wincomplete-record-updates
+                      -Wredundant-constraints -Wunused-packages
+  build-depends:      base >=4.20 && <5
+
+library
+  import:           shared
+  hs-source-dirs:   src
+  exposed-modules:
+    Nokori.App
+    Nokori.Cli
+    Nokori.Config
+    Nokori.Json
+    Nokori.Model
+    Nokori.Money
+    Nokori.Render.Common
+    Nokori.Render.Debug
+    Nokori.Render.Human
+    Nokori.Render.Json
+    Nokori.Render.Statusline
+    Nokori.Select
+    Nokori.System
+    Nokori.Time
+    Nokori.Token
+    Nokori.Version
+  other-modules:    Paths_nokori_meter
+  autogen-modules:  Paths_nokori_meter
+  build-depends:
+    , bytestring
+    , containers
+    , filepath
+    , text
+    , time
+    , toml-parser  ^>=2.0
+    , tz           ^>=0.1.3
+    , unix
+
+executable nokori
+  import:           shared
+  hs-source-dirs:   app
+  main-is:          Main.hs
+  build-depends:    nokori-meter, text
+  -- Arguments such as +RTS are ordinary (invalid) arguments, never runtime options.
+  ghc-options:      -threaded -rtsopts=ignoreAll
+
+test-suite nokori-test
+  import:             shared
+  type:               exitcode-stdio-1.0
+  hs-source-dirs:     test
+  main-is:            Main.hs
+  other-modules:
+    Test.App
+    Test.Cli
+    Test.Config
+    Test.Contract
+    Test.Executable
+    Test.Money
+    Test.Render
+    Test.Select
+    Test.Support
+    Test.Time
+    Test.Token
+  build-tool-depends: nokori-meter:nokori
+  build-depends:
+    , aeson
+    , bytestring
+    , directory
+    , filepath
+    , nokori-meter
+    , process
+    , scientific
+    , tasty
+    , tasty-hunit
+    , tasty-quickcheck
+    , temporary
+    , text
+    , time
+    , tz
+  ghc-options:        -threaded

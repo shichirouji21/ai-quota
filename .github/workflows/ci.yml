@@ -4,29 +4,48 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  nix:
+    name: nix (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13", "3.14"]
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      # The commit under test: the pull request's head, not a merge commit.
+      COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
+      - name: Check out the commit under test
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: ${{ matrix.python-version }}
+          ref: ${{ env.COMMIT }}
+          persist-credentials: false
 
-      - name: Install package with dev extras
-        run: pip install -e '.[dev]'
+      - name: Show the checked-out commit
+        run: |
+          echo "expected $COMMIT"
+          echo "checked out $(git rev-parse HEAD)"
+          test "$(git rev-parse HEAD)" = "$COMMIT"
 
-      - name: Ruff
-        run: ruff check .
+      - name: Install Nix
+        uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
 
-      - name: Pytest
-        run: pytest -q
+      - name: nix flake check
+        run: nix flake check -L
 
-      - name: Build wheel/sdist
-        run: python -m build
+      - name: nix build
+        run: nix build -L
+
+      - name: nokori --version
+        run: ./result/bin/nokori --version
+
+      - name: Development test suite
+        run: |
+          export CABAL_DIR="$RUNNER_TEMP/cabal"
+          nix develop -c cabal test all --test-show-details=direct

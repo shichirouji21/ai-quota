@@ -1,0 +1,232 @@
+{
+ "provenance": "Produced by the pure rendering functions of the previous Python implementation (formatting and time utilities at commit a9bc61cc7977b101e28796f6bf6ff57048e61ff9) with TZ=Europe/Copenhagen; used as the expected bytes of renderings that stayed unchanged.",
+ "bars": [
+  {
+   "used": 0,
+   "unicode": "░░░░░░░░░░",
+   "ascii": "[----------]"
+  },
+  {
+   "used": 4.9,
+   "unicode": "░░░░░░░░░░",
+   "ascii": "[----------]"
+  },
+  {
+   "used": 5,
+   "unicode": "░░░░░░░░░░",
+   "ascii": "[----------]"
+  },
+  {
+   "used": 14.9,
+   "unicode": "█░░░░░░░░░",
+   "ascii": "[#---------]"
+  },
+  {
+   "used": 15,
+   "unicode": "██░░░░░░░░",
+   "ascii": "[##--------]"
+  },
+  {
+   "used": 25,
+   "unicode": "██░░░░░░░░",
+   "ascii": "[##--------]"
+  },
+  {
+   "used": 27,
+   "unicode": "███░░░░░░░",
+   "ascii": "[###-------]"
+  },
+  {
+   "used": 30,
+   "unicode": "███░░░░░░░",
+   "ascii": "[###-------]"
+  },
+  {
+   "used": 35,
+   "unicode": "████░░░░░░",
+   "ascii": "[####------]"
+  },
+  {
+   "used": 45,
+   "unicode": "████░░░░░░",
+   "ascii": "[####------]"
+  },
+  {
+   "used": 50,
+   "unicode": "█████░░░░░",
+   "ascii": "[#####-----]"
+  },
+  {
+   "used": 55,
+   "unicode": "██████░░░░",
+   "ascii": "[######----]"
+  },
+  {
+   "used": 59,
+   "unicode": "██████░░░░",
+   "ascii": "[######----]"
+  },
+  {
+   "used": 65,
+   "unicode": "██████░░░░",
+   "ascii": "[######----]"
+  },
+  {
+   "used": 95,
+   "unicode": "██████████",
+   "ascii": "[##########]"
+  },
+  {
+   "used": 99.1,
+   "unicode": "██████████",
+   "ascii": "[##########]"
+  },
+  {
+   "used": 100,
+   "unicode": "██████████",
+   "ascii": "[##########]"
+  }
+ ],
+ "deltas": [
+  {
+   "seconds": -3600,
+   "text": "passed"
+  },
+  {
+   "seconds": -61,
+   "text": "passed"
+  },
+  {
+   "seconds": -60,
+   "text": "now"
+  },
+  {
+   "seconds": -59,
+   "text": "now"
+  },
+  {
+   "seconds": -1,
+   "text": "now"
+  },
+  {
+   "seconds": 0,
+   "text": "now"
+  },
+  {
+   "seconds": 1,
+   "text": "in 0m"
+  },
+  {
+   "seconds": 59,
+   "text": "in 0m"
+  },
+  {
+   "seconds": 60,
+   "text": "in 1m"
+  },
+  {
+   "seconds": 61,
+   "text": "in 1m"
+  },
+  {
+   "seconds": 3599,
+   "text": "in 59m"
+  },
+  {
+   "seconds": 3600,
+   "text": "in 1h 0m"
+  },
+  {
+   "seconds": 3661,
+   "text": "in 1h 1m"
+  },
+  {
+   "seconds": 9060,
+   "text": "in 2h 31m"
+  },
+  {
+   "seconds": 86399,
+   "text": "in 23h 59m"
+  },
+  {
+   "seconds": 86400,
+   "text": "in 1d 0h"
+  },
+  {
+   "seconds": 90000,
+   "text": "in 1d 1h"
+  },
+  {
+   "seconds": 266400,
+   "text": "in 3d 2h"
+  },
+  {
+   "seconds": 604800,
+   "text": "in 7d 0h"
+  }
+ ],
+ "human_codex": {
+  "basic": {
+   "now": "2026-09-02T12:00:00+00:00",
+   "windows": [
+    {
+     "name": "5h",
+     "used": 27,
+     "reset": "2026-09-02T16:20:00+00:00",
+     "minutes": 300
+    },
+    {
+     "name": "weekly",
+     "used": 59,
+     "reset": "2026-09-05T12:00:00+00:00",
+     "minutes": 10080
+    }
+   ],
+   "unicode": "AI QUOTAS\n\nCodex\n  5h      ███░░░░░░░   27.0% used  reset 18:20 (in 4h 20m)\n  weekly  ██████░░░░   59.0% used  reset 14:00 (in 3d 0h)\n",
+   "ascii": "AI QUOTAS\n\nCodex\n  5h      [###-------]   27.0% used  reset 18:20 (in 4h 20m)\n  weekly  [######----]   59.0% used  reset 14:00 (in 3d 0h)\n"
+  },
+  "dst": {
+   "now": "2026-10-24T12:00:00+00:00",
+   "windows": [
+    {
+     "name": "5h",
+     "used": 12.5,
+     "reset": "2026-10-24T16:00:00+00:00",
+     "minutes": 300
+    },
+    {
+     "name": "weekly",
+     "used": 100,
+     "reset": "2026-10-26T09:30:00+00:00",
+     "minutes": 10080
+    }
+   ],
+   "unicode": "AI QUOTAS\n\nCodex\n  5h      █░░░░░░░░░   12.5% used  reset 18:00 (in 4h 0m)\n  weekly  ██████████  100.0% used  reset 10:30 (in 1d 21h)\n",
+   "ascii": "AI QUOTAS\n\nCodex\n  5h      [#---------]   12.5% used  reset 18:00 (in 4h 0m)\n  weekly  [##########]  100.0% used  reset 10:30 (in 1d 21h)\n"
+  },
+  "noreset": {
+   "now": "2026-09-02T12:00:00+00:00",
+   "windows": [
+    {
+     "name": "daily",
+     "used": 0,
+     "reset": null,
+     "minutes": 1440
+    },
+    {
+     "name": "monthly",
+     "used": 33.3,
+     "reset": null,
+     "minutes": 43200
+    }
+   ],
+   "unicode": "AI QUOTAS\n\nCodex\n  daily   ░░░░░░░░░░    0.0% used  reset ?\n  monthly ███░░░░░░░   33.3% used  reset ?\n",
+   "ascii": "AI QUOTAS\n\nCodex\n  daily   [----------]    0.0% used  reset ?\n  monthly [###-------]   33.3% used  reset ?\n"
+  }
+ },
+ "compact_codex": {
+  "basic": "codex    5h 27% · weekly 59%, in 4h 20m\n",
+  "dst": "codex    5h 12% · weekly 100%, in 4h 0m\n",
+  "noreset": "codex    daily 0% · monthly 33%\n"
+ }
+}

@@ -1,0 +1,58 @@
+# The nokori-meter package, built from the Haskell package set of the given
+# nixpkgs. No import-from-derivation: the Haskell derivation is written out
+# here, and the version is read from the cabal file, its only home.
+{ pkgs }:
+let
+  lib = pkgs.lib;
+  hp = pkgs.haskellPackages;
+  root = ../.;
+
+  cabalFile = builtins.readFile ../nokori-meter.cabal;
+  version = builtins.head (builtins.match ".*\nversion:[ ]*([0-9.]+)\n.*" cabalFile);
+
+  src = lib.cleanSourceWith {
+    src = root;
+    filter = path: _type:
+      let rel = lib.removePrefix (toString root + "/") (toString path);
+      in builtins.elem rel [ "nokori-meter.cabal" "LICENSE" "README.md" "docs" "src" "app" "test" ]
+        || lib.any (dir: lib.hasPrefix dir rel) [ "docs/" "src/" "app/" "test/" ];
+  };
+
+  # Haskell dependencies, shared with the development shell.
+  libraryDeps = p: with p; [ bytestring containers filepath text time toml-parser tz unix ];
+  testDeps = p: with p; [ aeson directory filepath process scientific tasty tasty-hunit tasty-quickcheck temporary ];
+
+  # The library, the executable and the test suite. The test suite runs in
+  # this build; the executable is linked without Haskell shared libraries,
+  # so neither GHC nor its libraries are in the runtime closure.
+  package = pkgs.haskell.lib.justStaticExecutables (hp.callPackage ({ mkDerivation }: mkDerivation {
+    buildTools = [ pkgs.removeReferencesTo ];
+    pname = "nokori-meter";
+    inherit version src;
+    isLibrary = true;
+    isExecutable = true;
+    libraryHaskellDepends = [ hp.base ] ++ libraryDeps hp;
+    executableHaskellDepends = [ hp.base ];
+    testHaskellDepends = [ hp.base ] ++ libraryDeps hp ++ testDeps hp;
+    doCheck = true;
+    # Executable-level tests start the program built in this derivation.
+    preCheck = ''
+      export NOKORI_EXE="$PWD/dist/build/nokori/nokori"
+    '';
+    testFlags = [ "--color=never" ];
+    # The zone database is compiled into the program. The tzdata library
+    # still embeds its own store paths for a file loader nokori does not
+    # use; they would pull GHC into the runtime closure.
+    postInstall = ''
+      remove-references-to -t ${hp.tzdata} -t ${hp.tzdata.data} "$out/bin/nokori"
+    '';
+    description = "Remaining AI quota and personal spend for Codex, GitHub Copilot and Claude";
+    homepage = "https://github.com/shichirouji21/nokori-meter";
+    license = lib.licenses.mit;
+    mainProgram = "nokori";
+  }) { });
+in
+{
+  inherit package version;
+  developmentGhc = hp.ghcWithPackages (p: libraryDeps p ++ testDeps p);
+}

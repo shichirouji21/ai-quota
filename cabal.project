@@ -1,0 +1,4 @@
+packages: .
+-- Every dependency comes from the development shell's GHC package set;
+-- no package repository is consulted.
+active-repositories: :none
