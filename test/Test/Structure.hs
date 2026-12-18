@@ -50,11 +50,86 @@ forbidden =
   , "\"PATCH\""
   ]
 
+-- | In the HTTP seam, these modules may be imported only with an explicit
+-- list drawn from these names: whatever builds a connection context or a
+-- manager by itself (and could load the library's default trust store)
+-- stays out.
+allowedImports :: [(Text, [Text])]
+allowedImports =
+  [ ("Network.HTTP.Client.TLS", ["mkManagerSettingsContext"])
+  , ("Network.Connection", ["TLSSettings(TLSSettings)"])
+  , ("Network.Connection.Internal", ["ConnectionContext(ConnectionContext)"])
+  , ("Network.TLS", ["ClientParams(..)", "Shared(..)", "defaultParamsClient", "defaultShared", "defaultSupported"])
+  , ( "Network.HTTP.Client"
+    , [ "HttpException(..)", "HttpExceptionContent(..)", "ManagerSettings(managerResponseTimeout)", "Request(..)"
+      , "Response(..)", "brRead", "defaultManagerSettings", "defaultRequest", "managerSetProxy", "newManager"
+      , "noProxy", "responseTimeoutMicro", "withResponse"
+      ]
+    )
+  , ("Data.X509.CertificateStore", ["CertificateStore", "listCertificates", "readCertificateStore"])
+  ]
+
+-- | Import declarations: module name and the items of its explicit list
+-- (Nothing when the whole module is imported), whitespace removed.
+importDecls :: Text -> [(Text, Maybe [Text])]
+importDecls txt = map parse (collect (T.lines txt))
+  where
+    -- an import declaration continues on the following indented lines
+    collect [] = []
+    collect (l : rest)
+      | "import " `T.isPrefixOf` l =
+          let (more, rest') = span indented rest
+          in T.unwords (l : more) : collect rest'
+      | otherwise = collect rest
+    indented l = not (T.null l) && T.head l == ' '
+    parse decl =
+      let body = T.strip (T.drop 7 (T.stripStart decl))
+          ws = T.words body
+          name = case dropWhile (== "qualified") ws of
+            (m : _) -> T.takeWhile (/= '(') m
+            [] -> ""
+          listText = T.dropWhile (/= '(') (snd (T.breakOn name body))
+      in (name, if T.null listText then Nothing else Just (items (T.filter (/= ' ') listText)))
+    -- split the outer list at depth-1 commas
+    items t =
+      let inner = T.dropEnd 1 (T.drop 1 t)
+          go acc cur d s' = case T.uncons s' of
+            Nothing -> reverse (if T.null cur then acc else cur : acc)
+            Just (c, r)
+              | c == ',' && d == 0 -> go (cur : acc) "" d r
+              | c == '(' -> go acc (T.snoc cur c) (d + 1) r
+              | c == ')' -> go acc (T.snoc cur c) (d - 1) r
+              | otherwise -> go acc (T.snoc cur c) d r
+      in filter (not . T.null) (go [] "" (0 :: Int) inner)
+
 -- | Every violation in the given files (path, contents).
 violations :: [(FilePath, Text)] -> [String]
 violations files = concatMap check files
   where
     check (path, txt) =
+      allowlist path txt
+        <> context path txt
+        <> plain path txt
+    allowlist path txt
+      | path /= httpSeam = []
+      | otherwise =
+          concat
+            [ case items of
+                Nothing -> [path <> ": imports all of " <> T.unpack m]
+                Just is -> [path <> ": imports " <> T.unpack i <> " from " <> T.unpack m | i <- is, i `notElem` allowed]
+            | (m, items) <- importDecls txt
+            , Just allowed <- [lookup m allowedImports]
+            ]
+    -- the one place that builds TLS manager settings passes the seam's own context
+    context path txt =
+      [ path <> ": mkManagerSettingsContext without the seam's own context"
+      | l <- T.lines txt
+      , not ("import " `T.isPrefixOf` T.stripStart l)
+      , (_, after) <- [T.breakOn "mkManagerSettingsContext" l]
+      , not (T.null after)
+      , not ("mkManagerSettingsContext (Just (ConnectionContext " `T.isPrefixOf` after)
+      ]
+    plain path txt =
       [ path <> ": imports " <> T.unpack m
       | m <- imports txt
       , any (`T.isPrefixOf` m) processModules
@@ -108,4 +183,25 @@ tests =
               , (httpSeam, seam <> "\nimport System.X509 (getSystemCertificateStore)\n")
               ]
         map (length . violations . pure) planted @?= [1, 1, 1, 1, 2, 2]
+    , testCase "the HTTP seam's import allowlist and context rule find planted violations (control)" $ do
+        seam <- TIO.readFile httpSeam
+        let planted =
+              [ -- a manager settings call that builds its own context
+                T.replace "HT.mkManagerSettingsContext (Just (ConnectionContext s))" "HT.mkManagerSettingsContext Nothing" seam
+              , -- an extra name in the allowed list
+                T.replace "as HT (mkManagerSettingsContext)" "as HT (mkManagerSettingsContext, newTlsManagerWith)" seam
+              , -- a whole-module import
+                T.replace "as HT (mkManagerSettingsContext)" "as HT" seam
+              , -- the global manager
+                T.replace "  , withResponse\n  )" "  , withResponse\n  , getGlobalManager\n  )" seam
+              ]
+        mapM_ (\p -> assertBool "planted change applied" (p /= seam)) planted
+        let expected =
+              [ httpSeam <> ": mkManagerSettingsContext without the seam's own context"
+              , httpSeam <> ": imports newTlsManagerWith from Network.HTTP.Client.TLS"
+              , httpSeam <> ": imports all of Network.HTTP.Client.TLS"
+              , httpSeam <> ": imports getGlobalManager from Network.HTTP.Client"
+              ]
+            found = map (\p -> violations [(httpSeam, p)]) planted
+        mapM_ (\(want, got) -> assertBool (want <> " in " <> show got) (want `elem` got)) (zip expected found)
     ]

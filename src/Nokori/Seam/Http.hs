@@ -28,13 +28,27 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
 import qualified Data.CaseInsensitive as CI
 import Data.X509.CertificateStore (CertificateStore, listCertificates, readCertificateStore)
-import qualified Network.Connection as NC
-import Network.Connection.Internal (ConnectionContext (..))
+import qualified Network.Connection as NC (TLSSettings (TLSSettings))
+import Network.Connection.Internal (ConnectionContext (ConnectionContext))
 import qualified Network.HTTP.Client as H
-import qualified Network.HTTP.Client.TLS as HT
+  ( HttpException (..)
+  , HttpExceptionContent (..)
+  , ManagerSettings (managerResponseTimeout)
+  , Request (..)
+  , Response (..)
+  , brRead
+  , defaultManagerSettings
+  , defaultRequest
+  , managerSetProxy
+  , newManager
+  , noProxy
+  , responseTimeoutMicro
+  , withResponse
+  )
+import qualified Network.HTTP.Client.TLS as HT (mkManagerSettingsContext)
 import Network.HTTP.Types (renderSimpleQuery)
 import Network.HTTP.Types.Status (statusCode)
-import qualified Network.TLS as TLS
+import qualified Network.TLS as TLS (ClientParams (..), Shared (..), defaultParamsClient, defaultShared, defaultSupported)
 import System.Directory (doesFileExist)
 import System.Timeout (timeout)
 
