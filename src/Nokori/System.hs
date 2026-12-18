@@ -8,7 +8,7 @@ module Nokori.System
   , zoneNameOk
   ) where
 
-import Control.Exception (IOException, SomeException, evaluate, try)
+import Control.Exception (SomeException, evaluate, try)
 import qualified Data.ByteString as BS
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
 import Data.List (isInfixOf)
@@ -19,13 +19,12 @@ import Data.Time.Zones.All (tzByName)
 import Data.Time.Zones.Read (loadTZFromFile)
 import System.Environment (lookupEnv)
 import System.FilePath ((</>))
-import System.IO (IOMode (ReadMode), hFlush, hIsTerminalDevice, stderr, stdout, withBinaryFile)
-import System.IO.Error (isDoesNotExistError)
-import System.Posix.Files (getFileStatus, isRegularFile)
+import System.IO (hFlush, hIsTerminalDevice, stderr, stdout)
 
 import qualified Data.ByteString.Char8 as BC
 import Nokori.App (ConfigRead (..), Fetch, World (..))
 import Nokori.Config (maxConfigBytes)
+import Nokori.Seam.Files (FileRead (..), readRegularBounded)
 
 realWorld :: Fetch -> World
 realWorld fetch =
@@ -45,18 +44,12 @@ realWorld fetch =
 -- is read, so a too-large file is reported, not loaded.
 readConfigFile :: FilePath -> IO ConfigRead
 readConfigFile path = do
-  st <- try (getFileStatus path)
-  case st of
-    Left e
-      | isDoesNotExistError e -> pure ConfigMissing
-      | otherwise -> pure ConfigUnreadable
-    Right status
-      | not (isRegularFile status) -> pure ConfigUnreadable
-      | otherwise -> do
-          bytes <- try (withBinaryFile path ReadMode (\h -> BS.hGet h (maxConfigBytes + 1)))
-          pure $ case bytes of
-            Left (_ :: IOException) -> ConfigUnreadable
-            Right b -> ConfigBytes b
+  r <- readRegularBounded path maxConfigBytes
+  pure $ case r of
+    FileMissing -> ConfigMissing
+    FileUnreadable -> ConfigUnreadable
+    FileTooLarge -> ConfigTooLarge
+    FileContent b -> ConfigBytes b
 
 -- | The local zone: @TZ@ when set (an empty value is UTC; a zone name is
 -- looked up under @TZDIR@ or @/usr/share/zoneinfo@, then in the zone

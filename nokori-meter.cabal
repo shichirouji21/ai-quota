@@ -39,21 +39,35 @@ library
     Nokori.Render.Human
     Nokori.Render.Json
     Nokori.Render.Statusline
+    Nokori.Seam.Files
+    Nokori.Seam.Http
+    Nokori.Seam.Process
     Nokori.Select
     Nokori.System
     Nokori.Time
     Nokori.Token
+    Nokori.Trust
     Nokori.Version
   other-modules:    Paths_nokori_meter
   autogen-modules:  Paths_nokori_meter
+  c-sources:        cbits/nokori_child.c
   build-depends:
     , bytestring
+    , case-insensitive
     , containers
+    , crypton-connection  ^>=0.4
+    , crypton-x509-store
+    , directory
     , filepath
+    , http-client         ^>=0.7
+    , http-client-tls     ^>=0.3
+    , http-types
+    , process
     , text
     , time
-    , toml-parser  ^>=2.0
-    , tz           ^>=0.1.3
+    , tls                 ^>=2.1
+    , toml-parser         ^>=2.0
+    , tz                  ^>=0.1.3
     , unix
 
 executable nokori
@@ -75,9 +89,13 @@ test-suite nokori-test
     Test.Config
     Test.Contract
     Test.Executable
+    Test.Http
     Test.Money
+    Test.Process
     Test.Render
     Test.Select
+    Test.Structure
+    Test.Stub
     Test.Support
     Test.Time
     Test.Token
@@ -85,8 +103,10 @@ test-suite nokori-test
   build-depends:
     , aeson
     , bytestring
+    , crypton-x509-store
     , directory
     , filepath
+    , network
     , nokori-meter
     , process
     , scientific
@@ -96,5 +116,7 @@ test-suite nokori-test
     , temporary
     , text
     , time
+    , tls
     , tz
+    , unix
   ghc-options:        -threaded

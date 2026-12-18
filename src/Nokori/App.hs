@@ -31,7 +31,7 @@ import Nokori.Select
 import Nokori.Version (versionText)
 
 -- | Reading the configuration file.
-data ConfigRead = ConfigMissing | ConfigUnreadable | ConfigBytes !ByteString
+data ConfigRead = ConfigMissing | ConfigUnreadable | ConfigTooLarge | ConfigBytes !ByteString
 
 -- | Provider access: the source runs of each requested provider, in the
 -- given order. Called only after arguments and configuration are valid.
@@ -79,6 +79,7 @@ runChecked world args = case parseArgs args of
         case contents of
           ConfigMissing -> withConfig opts defaultConfig shown
           ConfigUnreadable -> usage (shown <> ": cannot read the configuration file")
+          ConfigTooLarge -> usage (shown <> ": the file is larger than 64 KiB")
           ConfigBytes bytes -> case decodeConfig bytes of
             Left errs -> usageLines (map (configErrorText shown) errs)
             Right cfg -> withConfig opts cfg shown

@@ -14,13 +14,13 @@ let
     src = root;
     filter = path: _type:
       let rel = lib.removePrefix (toString root + "/") (toString path);
-      in builtins.elem rel [ "nokori-meter.cabal" "LICENSE" "README.md" "docs" "src" "app" "test" ]
-        || lib.any (dir: lib.hasPrefix dir rel) [ "docs/" "src/" "app/" "test/" ];
+      in builtins.elem rel [ "nokori-meter.cabal" "LICENSE" "README.md" "docs" "src" "app" "test" "cbits" ]
+        || lib.any (dir: lib.hasPrefix dir rel) [ "docs/" "src/" "app/" "test/" "cbits/" ];
   };
 
   # Haskell dependencies, shared with the development shell.
-  libraryDeps = p: with p; [ bytestring containers filepath text time toml-parser tz unix ];
-  testDeps = p: with p; [ aeson directory filepath process scientific tasty tasty-hunit tasty-quickcheck temporary ];
+  libraryDeps = p: with p; [ bytestring case-insensitive containers crypton-connection crypton-x509-store directory filepath http-client http-client-tls http-types process text time tls toml-parser tz unix ];
+  testDeps = p: with p; [ aeson crypton-x509-store directory filepath network process scientific tasty tasty-hunit tasty-quickcheck temporary tls unix ];
 
   # The library, the executable and the test suite. The test suite runs in
   # this build; the executable is linked without Haskell shared libraries,
