@@ -1,0 +1,33 @@
+{
+  "access_type_sku": "no_access",
+  "analytics_tracking_id": "CANARY-TRACKING-0123456789abcdef",
+  "assigned_date": null,
+  "can_signup_for_limited": true,
+  "can_upgrade_plan": true,
+  "chat_enabled": false,
+  "cli_enabled": false,
+  "cli_remote_control_enabled": false,
+  "cloud_session_storage_enabled": false,
+  "cloud_sessions_enabled": false,
+  "copilot_app_enabled": false,
+  "copilot_app_office_plugins_enabled": false,
+  "copilot_plan": "individual",
+  "copilotignore_enabled": false,
+  "editor_preview_features_enabled": false,
+  "endpoints": {
+    "api": "https://api.canary-endpoint.example",
+    "telemetry": "https://telemetry.canary-endpoint.example"
+  },
+  "enterprise_list": [],
+  "enterprise_usage_telemetry": false,
+  "id": 98765432,
+  "is_mcp_enabled": false,
+  "is_staff": false,
+  "login": "canary-alice-example",
+  "organization_list": [
+    {"login": "CANARY-ORG-LOGIN", "name": "CANARY Org Name"}
+  ],
+  "organization_login_list": ["CANARY-ORG-LOGIN"],
+  "restricted_telemetry": false,
+  "te": "CANARY-TE-VALUE"
+}

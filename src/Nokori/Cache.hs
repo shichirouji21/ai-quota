@@ -352,7 +352,7 @@ sourceTable :: [(Text, SourceId)]
 sourceTable = [(sourceKey s, s) | s <- [SourceCodexAppServer, SourceCopilotUser, SourceClaudeSession, SourceClaudeEnterprise, SourceClaudeConsole, SourceClaudeAdmin]]
 
 naTable :: [(Text, NaReason)]
-naTable = [(naReasonCode r, r) | r <- [NaNoFiveHourLimit, NaNotSubscriptionLogin, NaUsageCreditsDisabled]]
+naTable = [(naReasonCode r, r) | r <- [NaNoFiveHourLimit, NaNotSubscriptionLogin, NaUsageCreditsDisabled, NaNoCopilotAccess]]
 
 reachedTable :: [(Text, ReachedType)]
 reachedTable =

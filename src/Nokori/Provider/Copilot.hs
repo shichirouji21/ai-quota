@@ -78,7 +78,9 @@ planLabel t
 -- unlimited ones are typed unlimited; a missing percentage is computed
 -- from entitlement and remaining when both exist, otherwise the quota is
 -- unknown. Other snapshots get slugs of their names (made unique in key
--- order). Only modeled fields are kept.
+-- order). An answer with no snapshot at all whose @access_type_sku@ is
+-- exactly @no_access@ says the account has no Copilot: premium requests
+-- are then not applicable. Only modeled fields are kept.
 normalizeCopilot :: UTCTime -> Obj -> Snapshot
 normalizeCopilot now o =
   Snapshot
@@ -94,7 +96,10 @@ normalizeCopilot now o =
       Nothing -> field "quota_reset_date" o >>= text >>= parseInstant
     snapshots = maybe [] (map (\(k, v) -> (K.toText k, v)) . KM.toList) (object "quota_snapshots" o)
     withQuota = [(name, snap) | (name, A.Object snap) <- snapshots, (field "has_quota" snap >>= bool) == Just True]
-    metrics = snd (mapAccumL entry [] withQuota)
+    noAccess = null snapshots && (field "access_type_sku" o >>= text) == Just "no_access"
+    metrics
+      | noAccess = [(CopilotPremium, Absent (NotApplicable NaNoCopilotAccess))]
+      | otherwise = snd (mapAccumL entry [] withQuota)
     entry used (name, snap)
       | name == "premium_interactions" = (used, (CopilotPremium, state "premium_interactions" "premium_requests" snap))
       | otherwise =

@@ -102,7 +102,7 @@ genReached = elements [ReachedRateLimit, ReachedOwnerCreditsDepleted, ReachedMem
 genAbsence :: Gen Absence
 genAbsence =
   oneof
-    [ NotApplicable <$> elements [NaNoFiveHourLimit, NaNotSubscriptionLogin, NaUsageCreditsDisabled]
+    [ NotApplicable <$> elements [NaNoFiveHourLimit, NaNotSubscriptionLogin, NaUsageCreditsDisabled, NaNoCopilotAccess]
     , Unknown <$> oneof [elements [UnknownNotReported, UnknownNoDataForPeriod], UnknownLimitReached <$> genReached]
     , Unavailable <$> genReason
     ]
@@ -167,7 +167,7 @@ genEntry =
     <*> genTime
     <*> oneof
       [ StoredAnswer <$> genSnapshot
-      , StoredInapplicable <$> elements [NaNoFiveHourLimit, NaNotSubscriptionLogin, NaUsageCreditsDisabled]
+      , StoredInapplicable <$> elements [NaNoFiveHourLimit, NaNotSubscriptionLogin, NaUsageCreditsDisabled, NaNoCopilotAccess]
       , pure StoredRateLimited
       ]
 

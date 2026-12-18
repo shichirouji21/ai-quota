@@ -240,6 +240,7 @@ data NaReason
   = NaNoFiveHourLimit
   | NaNotSubscriptionLogin
   | NaUsageCreditsDisabled
+  | NaNoCopilotAccess
   deriving stock (Eq, Show)
 
 naReasonCode :: NaReason -> Text
@@ -247,12 +248,14 @@ naReasonCode = \case
   NaNoFiveHourLimit -> "no_five_hour_limit"
   NaNotSubscriptionLogin -> "not_subscription_login"
   NaUsageCreditsDisabled -> "usage_credits_disabled"
+  NaNoCopilotAccess -> "no_copilot_access"
 
 naReasonMessage :: NaReason -> Text
 naReasonMessage = \case
   NaNoFiveHourLimit -> "no five-hour limit reported for this Ultra login"
   NaNotSubscriptionLogin -> "the active Claude Code login is not a subscription login"
   NaUsageCreditsDisabled -> "usage credits are not enabled for this login"
+  NaNoCopilotAccess -> "this GitHub account has no Copilot access"
 
 -- | Why an answering source left a metric without a value.
 data UnknownReason

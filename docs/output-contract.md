@@ -192,6 +192,14 @@ codex 5h:27% wk:59% | copilot premium:12% | claude 5h:n/a wk:54% fable:12% spend
 claude 5h:- wk:- fable:- spend?:$12.34/$500.00
 ```
 
+A GitHub account without Copilot access answers, so Copilot is `ok`, but
+its quota does not exist:
+
+<!-- example: statusline-no-copilot-access -->
+```text
+copilot premium:n/a
+```
+
 <!-- example: statusline-failures -->
 ```text
 codex unavail | copilot auth | claude unavail
@@ -528,6 +536,7 @@ These appear as `reason.code` of a failed provider, as the `reason` of an
 | `not_applicable` | `no_five_hour_limit` | no five-hour limit reported for this Ultra login |
 | `not_applicable` | `not_subscription_login` | the active Claude Code login is not a subscription login |
 | `not_applicable` | `usage_credits_disabled` | usage credits are not enabled for this login |
+| `not_applicable` | `no_copilot_access` | this GitHub account has no Copilot access |
 | `unknown` | `not_reported` | the source answered without this metric |
 | `unknown` | `limit_reached` | Codex reports a reached limit and no window data (status line `!!`) |
 | `unknown` | `no_data_for_period` | billing data does not cover the current period yet |

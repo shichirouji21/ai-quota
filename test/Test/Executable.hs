@@ -295,6 +295,38 @@ endToEndTests =
       assertBool "cache files written" (not (null cacheFiles))
       let outputs = concat [[TE.encodeUtf8 o, TE.encodeUtf8 e] | (_, o, e) <- answers <> failures] <> map snd cacheFiles
       leaks canaries outputs @?= []
+  , testCase "a GitHub account without Copilot access, in every format" $ withScene $ \scene -> do
+      noAccess <- makeAbsolute "test/fixtures/copilot/user_no_access.json"
+      let run' = runIn scene [("NOKORI_STUB_GH_FIXTURE", noAccess)] . (["--provider", "copilot", "--no-cache"] <>)
+      status <- run' ["--statusline"]
+      compact <- run' ["--compact"]
+      human <- run' []
+      (jcode, json, jerr) <- run' ["--json"]
+      status @?= (ExitSuccess, "copilot premium:n/a\n", "")
+      compact @?= (ExitSuccess, "copilot  premium_interactions n/a\n", "")
+      human
+        @?= ( ExitSuccess
+            , T.unlines
+                [ "NOKORI METER"
+                , ""
+                , "Copilot"
+                , "  premium_interactions not applicable: this GitHub account has no Copilot access"
+                , "  plan                 individual"
+                ]
+            , ""
+            )
+      (jcode, jerr) @?= (ExitSuccess, "")
+      let absent = "{\n          \"metric\": \"copilot.premium_requests\",\n          \"state\": \"not_applicable\",\n          \"reason\": \"no_copilot_access\",\n          \"message\": \"not applicable: this GitHub account has no Copilot access\"\n        }"
+      assertBool (T.unpack json) (absent `T.isInfixOf` json && "\"status\": \"ok\"" `T.isInfixOf` json && "\"plan\": \"individual\"" `T.isInfixOf` json)
+  , testCase "no canary of the no-access answer leaves through any format, stderr or the cache" $ withScene $ \scene -> do
+      noAccess <- makeAbsolute "test/fixtures/copilot/user_no_access.json"
+      fixtureBytes <- BS.readFile noAccess
+      let canaries = ["CANARY", "canary", "alice", "98765432"]
+      leaks canaries [fixtureBytes] @?= canaries
+      answers <- mapM (runIn scene [("NOKORI_STUB_GH_FIXTURE", noAccess)] . (["--provider", "copilot"] <>)) [["--debug"], ["--json", "--debug"], ["--compact"], ["--statusline"]]
+      cacheFiles <- filesUnder (sceneCache scene)
+      assertBool "the answer was cached" (not (null cacheFiles))
+      leaks canaries (concat [[TE.encodeUtf8 o, TE.encodeUtf8 e] | (_, o, e) <- answers] <> map snd cacheFiles) @?= []
   , testCase "the canary scan finds a leak (control)" $
       leaks ["CANARY"] ["ok", "a CANARY here"] @?= ["CANARY"]
   , testCase "exit 1 when every provider fails" $ withScene $ \scene -> do

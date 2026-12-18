@@ -60,7 +60,7 @@ allCodes =
     , ReasonBillingKeyNotConfigured, ReasonBillingKeyUnset "K", ReasonBillingKindUndecidable
     , ReasonNoSource, ReasonInternal
     ]
-    <> map naReasonCode [NaNoFiveHourLimit, NaNotSubscriptionLogin, NaUsageCreditsDisabled]
+    <> map naReasonCode [NaNoFiveHourLimit, NaNotSubscriptionLogin, NaUsageCreditsDisabled, NaNoCopilotAccess]
     <> map unknownReasonCode [UnknownNotReported, UnknownLimitReached ReachedRateLimit, UnknownNoDataForPeriod]
     <> map reachedTypeCode
       [ReachedRateLimit, ReachedOwnerCreditsDepleted, ReachedMemberCreditsDepleted, ReachedOwnerUsageLimit, ReachedMemberUsageLimit, ReachedUnrecognized]
@@ -95,6 +95,7 @@ examples = do
     , ("compact-failures", renderCompact asciiEnv failures)
     , ("statusline", renderStatusline sample)
     , ("statusline-seat", renderStatusline seat)
+    , ("statusline-no-copilot-access", renderStatusline [assembleReport defaultConfig Copilot [answered SourceCopilotUser [(CopilotPremium, Absent (NotApplicable NaNoCopilotAccess))]]])
     , ("statusline-failures", renderStatusline failures)
     , ("json", renderJson at sample)
     , ("json-failure", renderJson at (take 1 failures))

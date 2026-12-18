@@ -62,9 +62,34 @@ normalizationTests =
   , testCase "snapshots without quota are skipped" $ do
       s <- normalized (snap "{\"has_quota\":false,\"entitlement\":400,\"remaining\":100,\"percent_remaining\":25}")
       snapMetrics s @?= []
-  , testCase "no quota_snapshots at all (the live account): no metrics" $ do
-      s <- normalized "{\"copilot_plan\":\"individual\",\"access_type_sku\":\"no_access\",\"login\":\"CANARY-LOGIN\"}"
-      (snapMetrics s, snapPlan s) @?= ([], Just "individual")
+  , testCase "an account without Copilot access: premium requests not applicable, the plan kept" $ do
+      s <- fixture "user_no_access.json"
+      (snapMetrics s, snapPlan s) @?= ([(CopilotPremium, Absent (NotApplicable NaNoCopilotAccess))], Just "individual")
+  , testCase "no access with an empty or null snapshot object is the same" $ do
+      empty <- normalized "{\"access_type_sku\":\"no_access\",\"quota_snapshots\":{}}"
+      null' <- normalized "{\"access_type_sku\":\"no_access\",\"quota_snapshots\":null}"
+      map snapMetrics [empty, null'] @?= replicate 2 [(CopilotPremium, Absent (NotApplicable NaNoCopilotAccess))]
+  , testCase "no snapshots and another, a missing or a differently spelled sku: no metrics (premium stays unknown)" $ do
+      ss <-
+        mapM
+          normalized
+          [ "{\"copilot_plan\":\"individual\",\"access_type_sku\":\"free_limited_copilot\"}"
+          , "{\"copilot_plan\":\"individual\"}"
+          , "{\"access_type_sku\":\"No_Access\"}"
+          , "{\"access_type_sku\":\"no_access \"}"
+          , "{\"access_type_sku\":true}"
+          , "{\"access_type_sku\":null}"
+          ]
+      map snapMetrics ss @?= replicate 6 []
+  , testCase "snapshots win over the sku" $ do
+      s <- normalized "{\"access_type_sku\":\"no_access\",\"quota_snapshots\":{\"premium_interactions\":{\"has_quota\":true,\"unlimited\":true}}}"
+      snapMetrics s @?= [(CopilotPremium, Reported (ValueQuota (Quota "premium_interactions" "premium_requests" QuotaUnlimited Nothing)))]
+  , testCase "a snapshot without quota is still a snapshot: no metrics, not n/a" $ do
+      s <- normalized "{\"access_type_sku\":\"no_access\",\"quota_snapshots\":{\"chat\":{\"has_quota\":false}}}"
+      snapMetrics s @?= []
+  , testCase "the no-access fixture's identifiers are not kept" $ do
+      s <- fixture "user_no_access.json"
+      assertBool "no identifiers" (not (any (`T.isInfixOf` T.pack (show s)) ["CANARY", "canary", "alice", "98765432"]))
   , testCase "the plain date is the fallback reset, read as 00:00 UTC" $ do
       s <- normalized "{\"quota_reset_date\":\"2026-11-01\",\"quota_snapshots\":{\"premium_interactions\":{\"has_quota\":true,\"unlimited\":true}}}"
       snapMetrics s @?= [(CopilotPremium, Reported (ValueQuota (Quota "premium_interactions" "premium_requests" QuotaUnlimited (Just (utc 2026 11 1 0 0 0)))))]
