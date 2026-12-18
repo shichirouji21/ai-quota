@@ -59,7 +59,7 @@ ghScenarios = ["gh-" <> s | s <- ["ok", "not-logged-in", "401", "403", "404", "5
 -- | Fake app-server scenarios, also selectable by program name; their
 -- record and fixture files then come as the arguments after @--stdio@.
 codexScenarios :: [String]
-codexScenarios = ["codex-" <> s | s <- ["ok", "rpc-error", "auth-error", "malformed", "oversized", "early-exit", "hang"]]
+codexScenarios = ["codex-" <> s | s <- ["ok", "ok-batched", "rpc-error", "auth-error", "malformed", "oversized", "early-exit", "hang"]]
 
 
 sleepForever :: IO ()
@@ -161,12 +161,20 @@ fakeCodex scenario = do
   recordFile <- maybe (fromArg 2) Just <$> lookupEnv "NOKORI_STUB_CODEX_RECORD"
   fixtureFile <- maybe (fromArg 3) Just <$> lookupEnv "NOKORI_STUB_CODEX_FIXTURE"
   sentFile <- lookupEnv "NOKORI_STUB_CODEX_SENT"
+  -- what NOKORI_STUB_CODEX_STDERR names is written to stderr first
+  lookupEnv "NOKORI_STUB_CODEX_STDERR" >>= mapM_ (\t -> do
+    let b = BC.pack t <> "\n"
+    maybe (pure ()) (`BS.appendFile` b) sentFile
+    BS.hPut stderr b >> hFlush stderr)
   fixture <- maybe (pure "{}") BS.readFile fixtureFile
   buffer <- newIORef BS.empty
   let rec bytes = maybe (pure ()) (`BS.appendFile` bytes) recordFile
-      say bytes = do
-        maybe (pure ()) (\f -> BS.appendFile f (bytes <> "\n")) sentFile
-        BS.hPut stdout (bytes <> "\n") >> hFlush stdout
+      say bytes = sayAll [bytes]
+      -- several lines in one write
+      sayAll ls = do
+        let bytes = BS.concat (map (<> "\n") ls)
+        maybe (pure ()) (`BS.appendFile` bytes) sentFile
+        BS.hPut stdout bytes >> hFlush stdout
       -- the next line from stdin, recording raw bytes; Nothing at EOF
       nextLine = do
         buf <- readIORef buffer
@@ -184,13 +192,13 @@ fakeCodex scenario = do
           Just line | line == expectedCodexLines !! n -> pure ()
           Nothing -> exitWith (ExitFailure 4)
           Just _ -> rec "\nVIOLATION\n" >> exitWith (ExitFailure 3)
-      noise =
-        mapM_ say
-          [ "{\"method\":\"account/rateLimits/updated\",\"params\":{}}"
-          , "{\"id\":99,\"result\":{\"other\":true}}"
-          , "{\"id\":\"srv-1\",\"method\":\"item/tool/requestUserInput\",\"params\":{}}"
-          , ""
-          ]
+      noiseLines =
+        [ "{\"method\":\"account/rateLimits/updated\",\"params\":{}}"
+        , "{\"id\":99,\"result\":{\"other\":true}}"
+        , "{\"id\":\"srv-1\",\"method\":\"item/tool/requestUserInput\",\"params\":{}}"
+        , ""
+        ]
+      noise = mapM_ say noiseLines
       initialize = expect 0 >> noise >> say "{\"id\":1,\"result\":{\"userAgent\":\"stub\"}}"
       readRequest = expect 1 >> expect 2
       untilEof = do
@@ -204,6 +212,13 @@ fakeCodex scenario = do
       readRequest
       noise
       say ("{\"id\":2,\"result\":" <> BC.filter (/= '\n') fixture <> "}")
+      untilEof
+    -- the same answers, each burst of lines in a single write
+    "ok-batched" -> do
+      expect 0
+      sayAll (noiseLines <> ["{\"id\":1,\"result\":{\"userAgent\":\"stub\"}}"])
+      readRequest
+      sayAll (noiseLines <> ["{\"id\":2,\"result\":" <> BC.filter (/= '\n') fixture <> "}"])
       untilEof
     "rpc-error" -> do
       initialize

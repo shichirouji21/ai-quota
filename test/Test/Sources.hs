@@ -6,8 +6,14 @@ import Data.Maybe (isJust)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, testCase, (@?=))
 
+import Nokori.Config (defaultConfig)
+import Nokori.Coordinator (Job (..), billingTtl, sessionTtl)
+import Nokori.Model (ProviderId (..), SourceId (..))
 import Nokori.Seam.Files
-import Nokori.Sources (codexIdentity, copilotIdentity)
+import Nokori.Seam.Http (Http (..), HttpFailure (..))
+import Nokori.Seam.Process (Failure (..), Processes (..))
+import Nokori.Sources (Seams (..), buildJobs, codexIdentity, copilotIdentity)
+import Test.Support (at)
 
 -- | Files with these stamps; any read of content is recorded.
 fakeFiles :: IORef [(FilePath, Stamp)] -> IORef [FilePath] -> Files
@@ -39,7 +45,23 @@ tests :: TestTree
 tests =
   testGroup
     "cache identity of Codex and Copilot"
-    [ testGroup
+    [ testCase "the cache periods: 45 s for every session source, 15 min for billing" $ do
+        s <- newIORef []
+        r <- newIORef []
+        let seams =
+              Seams
+                { seamsProcesses = Processes (\_ _ -> pure (Left ProgramNotFound)) (\_ _ _ -> pure (Left SpawnRefused))
+                , seamsFiles = fakeFiles s r
+                , seamsHttp = pure (Http (\_ -> pure (Left HttpNetwork)))
+                , seamsEnv = (`lookup` [("HOME", "/h")])
+                , seamsClock = pure at
+                , seamsDarwin = False
+                }
+        jobs <- buildJobs seams defaultConfig [Codex, Copilot, Claude]
+        [(p, jobSource j, jobTtl j) | (p, js) <- jobs, j <- js]
+          @?= [(Codex, SourceCodexAppServer, 45), (Copilot, SourceCopilotUser, 45), (Claude, SourceClaudeSession, 45)]
+        (sessionTtl, billingTtl) @?= (45, 900)
+    , testGroup
         "codex"
         [ testCase "CODEX_HOME's auth.json, stat only; the same state gives the same identity" $ do
             (a, reads1) <- codex [("HOME", "/h"), ("CODEX_HOME", "/c")] [("/c/auth.json", stamp)]

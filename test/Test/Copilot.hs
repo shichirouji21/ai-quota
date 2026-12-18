@@ -96,6 +96,7 @@ normalizationTests =
   , testCase "other snapshot names become unique slugs" $ do
       s <- normalized "{\"quota_snapshots\":{\"Code Review\":{\"has_quota\":true,\"unlimited\":true},\"code_review\":{\"has_quota\":true,\"unlimited\":true},\"\\u2603\":{\"has_quota\":true,\"unlimited\":true}}}"
       map fst (snapMetrics s) @?= [CopilotOther "code_review", CopilotOther "code_review_2", CopilotOther "unnamed"]
+  , testCase "gh's limits: 10 s, 1 MiB" $ (limitSeconds copilotLimits, limitTotal copilotLimits) @?= (10, 1048576)
   , testCase "plan labels pass a grammar" $
       map planLabel ["business", "individual_pro", "Copilot Pro+", "", "a@b"] @?= ["business", "individual_pro", "unrecognized", "unrecognized", "unrecognized"]
   ]

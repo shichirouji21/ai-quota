@@ -264,6 +264,13 @@ endToEndTests =
       dirMode <- fileMode' dir
       modes <- mapM (fileMode' . (dir </>)) names'
       (dirMode, modes) @?= (0o700, [0o600, 0o600])
+  , testCase "a cache of the previous program is never read" $ withScene $ \scene -> do
+      let old = sceneCache scene </> "ai-quota"
+      createDirectoryIfMissing True old
+      mapM_ (\n -> BS.writeFile (old </> n) "{\"provider\":\"codex\",\"fetched_at\":9999999999,\"status\":\"ok\",\"windows\":[]}") ["codex.json", "copilot.json"]
+      r <- runIn scene [] ["--statusline"]
+      r @?= (ExitSuccess, "codex 5h:27% wk:59% | copilot premium:12%\n", "")
+      (,) <$> starts scene "codex" <*> starts scene "gh" >>= (@?= (1, 1))
   , testCase "a rewritten login file misses the cache" $ withScene $ \scene -> do
       _ <- runIn scene [] []
       threadDelay 20000
@@ -282,12 +289,13 @@ endToEndTests =
       ghFixture <- BS.readFile "test/fixtures/copilot/user_business.json"
       let codexCanary = replaceOnce "\"rateLimits\": {" "\"accountId\": \"CANARY-CODEX-ACCOUNT\", \"rateLimits\": {\"limitName\": \"CANARY-LIMIT-NAME\"," codexFixture
           ghCanary = replaceOnce "\"login\": \"REDACTED_USER\"" "\"login\": \"canary-alice-example\", \"organization_name\": \"CANARY Org Inc\", \"tracking\": \"ghu_CANARYTOKEN0123456789\"" ghFixture
-          canaries = ["CANARY", "canary", "alice", "ghu_"]
+          canaries = ["CANARY", "canary", "alice", "ghu_", "CANARY-CODEX-STDERR", "CANARY-RPC-MESSAGE", "CANARY-STDERR"]
       BS.writeFile (canaryDir </> "codex.json") codexCanary
       BS.writeFile (canaryDir </> "gh.json") ghCanary
       let fixtures = [("NOKORI_STUB_CODEX_FIXTURE", canaryDir </> "codex.json"), ("NOKORI_STUB_GH_FIXTURE", canaryDir </> "gh.json")]
       answers <- mapM (runIn scene fixtures) [["--debug"], ["--json", "--debug"], ["--compact"], ["--statusline"]]
-      failures <- mapM (runIn scene [("NOKORI_STUB_CODEX", "rpc-error"), ("NOKORI_STUB_GH", "not-logged-in")]) [["--debug", "--no-cache"], ["--json", "--debug", "--no-cache"]]
+      let stderrCanary = ("NOKORI_STUB_CODEX_STDERR", "CANARY-CODEX-STDERR token=sk-CANARY alice@example.com")
+      failures <- mapM (runIn scene [("NOKORI_STUB_CODEX", "rpc-error"), ("NOKORI_STUB_GH", "not-logged-in"), stderrCanary]) [["--debug", "--no-cache"], ["--json", "--debug", "--no-cache"]]
       sent <- mapM (BS.readFile . (sceneDir scene </>)) ["codex.sent", "gh.sent"]
       -- each canary was in what the providers received
       leaks canaries sent @?= canaries

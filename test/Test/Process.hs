@@ -6,12 +6,17 @@ module Test.Process
 
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (bracket)
+import Control.Exception (IOException, bracket, try)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
 import GHC.Clock (getMonotonicTime)
 import System.Exit (ExitCode (..))
+import Data.Maybe (isJust)
+import System.Directory (doesFileExist)
+import System.Process (CreateProcess (..), StdStream (..), createProcess, proc)
 import System.FilePath ((</>))
+import System.Posix.Process (ProcessStatus, getAnyProcessStatus)
+import System.Posix.Types (ProcessID)
 import System.IO (SeekMode (AbsoluteSeek))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.IO (LockRequest (WriteLock), OpenFileFlags (..), OpenMode (ReadWrite), closeFd, defaultFileFlags, getLock, openFd)
@@ -121,6 +126,24 @@ tests =
             pure (a, b)
           r @?= Right (Right "echo:first", Right "echo:second")
           BS.readFile rec >>= (@?= "first\nsecond\n")
+    , testCase "a session that ends early stops its child, which ignores SIGTERM, and reaps it" $ withStubs $ \d p ->
+        withSystemTempDirectory "lock" $ \tmp -> do
+          let lock = tmp </> "lock"
+          (r, elapsed) <- timed (session p (Spec (d </> "stub-ignore-term") [lock] []) (limits 10) sessionReadLine)
+          r @?= Right (Right "ready")
+          taken <- doesFileExist lock
+          assertBool "the stub took its lock (control)" taken
+          free <- not <$> lockHeld lock
+          assertBool "the stub is gone when the session returns" free
+          -- the fast stop times: natural exit 0.3 s, grace 0.3 s, wait 0.3 s
+          assertBool ("returned after " <> show elapsed <> " s") (elapsed < 0.3 + 0.3 + 0.3 + 1)
+          zombie <- try (getAnyProcessStatus False False) :: IO (Either IOException (Maybe (ProcessID, ProcessStatus)))
+          assertBool ("no unreaped child: " <> show zombie) (either (const True) (== Nothing) zombie)
+    , testCase "the probe for unreaped children sees one (control)" $ withSystemTempDirectory "nokori-proc" $ \d -> do
+        installStubs d
+        (_, _, _, _) <- createProcess (proc (d </> "stub-print") [""]) {std_out = NoStream, std_err = NoStream}
+        seen <- waitUntil 5 (either (const False) isJust <$> (try (getAnyProcessStatus False False) :: IO (Either IOException (Maybe (ProcessID, ProcessStatus)))))
+        assertBool "an exited, unwaited child is seen" seen
     , testCase "a session line beyond the bound is OutputTooLarge" $ withStubs $ \d p -> do
         r <- session p (Spec (d </> "stub-big") ["5000"] []) (limits 5) {limitLine = 100} sessionReadLine
         r @?= Right (Left OutputTooLarge)

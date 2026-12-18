@@ -61,7 +61,7 @@ let
     doInstallCheck = true;
     installCheckPhase = ''
       runHook preInstallCheck
-      NOKORI_EXE="$out/bin/nokori" ./dist/build/nokori-test/nokori-test --pattern '/executable/' --color=never
+      NOKORI_EXE="$out/bin/nokori" ./dist/build/nokori-test/nokori-test --pattern '/executable/' --color=never --hide-progress
       runHook postInstallCheck
     '';
   });

@@ -418,6 +418,8 @@ jobTests =
       writeIORef (fakeCredential f) Nothing
       (r, _, reqs) <- runOnce f True (defaultEnv []) ModeAuto at
       (runOutcome r, reqs) @?= (Failed FailAuth ReasonNotLoggedIn, [])
+  , testCase "short deadlines: 5 s for auth status and for each Keychain read" $
+      map limitSeconds [authStatusLimits, keychainLimits] @?= [5, 5]
   , testCase "HTTP answers and failures" $ do
       let cases =
             [ (Right (Response 401 "CANARY-BODY"), Failed FailAuth ReasonAuthRejected)
@@ -434,8 +436,20 @@ jobTests =
       forM_ cases $ \(resp, want) -> do
         f <- newFake
         writeIORef (fakeResponse f) resp
-        (r, _, _) <- runOnce f True (defaultEnv []) ModeAuto at
+        (r, calls, reqs) <- runOnce f True (defaultEnv []) ModeAuto at
         runOutcome r @?= want
+        -- no retry and no fallback program after a failed request
+        (length reqs, programs calls)
+          @?= ( 1
+              , [ "/usr/bin/security find-generic-password -s Claude Code-credentials"
+                , "claude auth status --json"
+                , "/usr/bin/security find-generic-password -s Claude Code-credentials -w"
+                , "/usr/bin/security find-generic-password -s Claude Code-credentials"
+                ]
+              )
+        -- nothing is cached, except the marker after a 429
+        stored <- map fst <$> readIORef (fakeEntries f)
+        stored @?= [SourceClaudeSession | want == Failed FailUnavailable ReasonRateLimited]
   , testCase "on Linux: no process for the state; the credentials file's stamp is in the fingerprint" $ do
       f <- newFake
       (r1, calls1, _) <- runOnce f False (defaultEnv []) ModeSubscription at
@@ -448,7 +462,9 @@ jobTests =
       f <- newFake
       modifyIORef' (fakeFiles f) (("/tmp/claude-a/.claude.json", identityJson) :)
       (_, calls, _) <- runOnce f True (defaultEnv [("CLAUDE_CONFIG_DIR", "/tmp/claude-a")]) ModeAuto at
-      assertBool (show (programs calls)) (all (\c -> not ("security" `isInfixOf` c) || "Claude Code-credentials-f6bf8f9d" `isInfixOf` c) (programs calls))
+      let keychain = filter ("security" `isInfixOf`) (programs calls)
+      assertBool "the Keychain was read (control)" (length keychain == 3)
+      assertBool (show keychain) (all ("Claude Code-credentials-f6bf8f9d" `isInfixOf`) keychain)
   , testCase "no canary from the identity, the credential or the Keychain output reaches the result" $ do
       f <- newFake
       (r, _, _) <- runOnce f True (defaultEnv []) ModeAuto at

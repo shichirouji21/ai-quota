@@ -239,6 +239,15 @@ tlsTests =
       r <- httpGet http usage
       r @?= Left HttpNetwork
       readIORef served >>= (@?= 0)
+  , testCase "environment proxies are ignored for a TLS endpoint too" $ withPlainServer (respond 200 "") $ \proxyPort proxyCount ->
+      withTlsServer (fx "localhost.pem") (fx "localhost.key") $ \port served -> do
+        let proxyUrl = Just ("http://127.0.0.1:" <> show proxyPort)
+        withEnvVars [("http_proxy", proxyUrl), ("HTTP_PROXY", proxyUrl), ("https_proxy", proxyUrl), ("HTTPS_PROXY", proxyUrl), ("ALL_PROXY", proxyUrl), ("all_proxy", proxyUrl), ("no_proxy", Nothing), ("NO_PROXY", Nothing)] $ do
+          store <- testStore
+          http <- newHttpFor defaultHttpLimits (Endpoint True "localhost" port) (Just store)
+          r <- httpGet http usage
+          r @?= Right (Response 200 "ok")
+          (,) <$> readIORef proxyCount <*> readIORef served >>= (@?= (0, 1))
   , testCase "a certificate for another name is rejected" $ withTlsServer (fx "wrong-name.pem") (fx "wrong-name.key") $ \port served -> do
       store <- testStore
       http <- newHttpFor defaultHttpLimits (Endpoint True "localhost" port) (Just store)

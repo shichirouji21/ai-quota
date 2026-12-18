@@ -66,6 +66,20 @@ normalizationTests =
   , testCase "windows are named and classed by duration" $ do
       r <- normalized "{\"rateLimits\":{\"primary\":{\"usedPercent\":1,\"windowDurationMins\":1440},\"secondary\":{\"usedPercent\":2,\"windowDurationMins\":43200}}}"
       fmap (map (\(m, st) -> (m, nameOf st)) . snapMetrics) r @?= Right [(CodexFiveHour, "daily"), (CodexWeekly, "monthly")]
+  , testCase "duration boundaries: 720 and 721 minutes, 1440 and 1441, 11520 and 11521" $ do
+      let classed m = do
+            r <- normalized ("{\"rateLimits\":{\"primary\":{\"usedPercent\":1,\"windowDurationMins\":" <> BC.pack (show (m :: Int)) <> "}}}")
+            pure (fmap (map (\(k, st) -> (k, nameOf st)) . snapMetrics) r)
+      rs <- mapM classed [720, 721, 1440, 1441, 11520, 11521]
+      rs
+        @?= map Right
+          [ [(CodexFiveHour, "5h")]
+          , [(CodexFiveHour, "daily")]
+          , [(CodexFiveHour, "daily")]
+          , [(CodexWeekly, "weekly")]
+          , [(CodexWeekly, "weekly")]
+          , [(CodexWeekly, "monthly")]
+          ]
   , testCase "without durations the primary is 5h and the secondary weekly" $ do
       r <- normalized "{\"rateLimits\":{\"primary\":{\"usedPercent\":1},\"secondary\":{\"usedPercent\":2}}}"
       fmap (map (\(m, st) -> (m, nameOf st)) . snapMetrics) r @?= Right [(CodexFiveHour, "5h"), (CodexWeekly, "weekly")]
@@ -159,6 +173,13 @@ exchangeTests =
           drain
       assertBool ("violation recorded: " <> show received) ("VIOLATION" `BS.isInfixOf` received)
       r @?= Right EndOfOutput
+  , testCase "lines that arrive in one write are taken one by one" $ do
+      (r, received) <- withFake "ok-batched" $ \p -> fetchCodex p [] (pure at)
+      received @?= exactMessages
+      expected <- BS.readFile fixturePath >>= normalized
+      r @?= either (Failed FailError) Answered expected
+  , testCase "the exchange's limits: 15 s, 1 MiB a line, 4 MiB in all" $
+      (limitSeconds codexLimits, limitLine codexLimits, limitTotal codexLimits) @?= (15, 1048576, 4194304)
   , testCase "an RPC error is rpc_error and its text is not kept" $ do
       (r, received) <- withFake "rpc-error" $ \p -> fetchCodex p [] (pure at)
       r @?= Failed FailError ReasonRpcError
