@@ -14,7 +14,7 @@ let
     src = root;
     filter = path: _type:
       let rel = lib.removePrefix (toString root + "/") (toString path);
-      in builtins.elem rel [ "nokori-meter.cabal" "LICENSE" "README.md" "docs" "src" "app" "test" "cbits" ]
+      in builtins.elem rel [ "nokori-meter.cabal" "LICENSE" "README.md" "CHANGELOG.md" "docs" "src" "app" "test" "cbits" ]
         || lib.any (dir: lib.hasPrefix dir rel) [ "docs/" "src/" "app/" "test/" "cbits/" ];
   };
 

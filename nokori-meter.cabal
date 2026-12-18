@@ -14,7 +14,7 @@ author:             shichirouji21
 maintainer:         shichirouji21
 category:           Utility
 build-type:         Simple
-extra-doc-files:    README.md docs/output-contract.md
+extra-doc-files:    README.md CHANGELOG.md docs/output-contract.md
 tested-with:        GHC == 9.10.3
 
 common shared
