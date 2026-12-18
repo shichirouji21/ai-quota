@@ -1,12 +1,11 @@
 -- | Stub programs. The test executable is also every stub: a symbolic
--- link to it named @stub-<behavior>@ runs that behavior, and one named
--- like a vendor tool (@codex@, @gh@, ...) runs the behavior named by
--- @NOKORI_STUB@, instead of the test suite. Stubs need no shell and no tool
+-- link to it named @stub-<behavior>@ runs that behavior; one named @codex@
+-- or @gh@ runs the scenario named by @NOKORI_STUB_CODEX@ or
+-- @NOKORI_STUB_GH@, instead of the test suite. Stubs need no shell and no tool
 -- on PATH, so they work in a build sandbox too.
 module Test.Stub
   ( stubMain
   , installStubs
-  , stubEnvironment
   , codexScenarios
   , ghScenarios
   ) where
@@ -19,7 +18,7 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
 import Data.List (sort)
 import System.Directory (createFileLink)
-import System.Environment (getArgs, getEnvironment, getExecutablePath, lookupEnv)
+import System.Environment (getArgs, getEnvironment, getExecutablePath, getProgName, lookupEnv)
 import System.Exit (ExitCode (..), exitWith)
 import System.FilePath ((</>))
 import System.IO (BufferMode (..), hFlush, hSetBinaryMode, hSetBuffering, stderr, stdin, stdout)
@@ -44,7 +43,7 @@ stubNames = ["stub", "codex", "gh", "claude", "security"]
 -- | @stub-<behavior>@ names select the behavior themselves; parameters
 -- come as arguments.
 byName :: [(String, String)]
-byName = [("stub-" <> b, b) | b <- ["print", "big", "env", "sleep", "ignore-term", "grandchild", "echo-lines"]]
+byName = [("stub-" <> b, b) | b <- ["print", "big", "env", "sleep", "ignore-term", "grandchild", "echo-lines", "hold"]]
 
 -- | Links to the test executable under every stub name, in the directory.
 installStubs :: FilePath -> IO ()
@@ -62,10 +61,6 @@ ghScenarios = ["gh-" <> s | s <- ["ok", "not-logged-in", "401", "403", "404", "5
 codexScenarios :: [String]
 codexScenarios = ["codex-" <> s | s <- ["ok", "rpc-error", "auth-error", "malformed", "oversized", "early-exit", "hang"]]
 
--- | Environment entries that select a vendor stub's behavior and its
--- record file.
-stubEnvironment :: String -> FilePath -> [(String, String)]
-stubEnvironment behavior recordFile = [("NOKORI_STUB", behavior), ("NOKORI_STUB_RECORD", recordFile)]
 
 sleepForever :: IO ()
 sleepForever = forever (threadDelay 1000000)
@@ -81,7 +76,12 @@ runStub :: Maybe String -> IO ()
 runStub chosen = do
   mapM_ (`hSetBinaryMode` True) [stdin, stdout, stderr]
   hSetBuffering stdout NoBuffering
-  behavior <- maybe (maybe "" id <$> lookupEnv "NOKORI_STUB") pure chosen
+  name <- getProgName
+  vendor <- case name of
+    "codex" -> fmap ("codex-" <>) <$> lookupEnv "NOKORI_STUB_CODEX"
+    "gh" -> fmap ("gh-" <>) <$> lookupEnv "NOKORI_STUB_GH"
+    _ -> pure Nothing
+  behavior <- maybe (maybe (maybe "" id <$> lookupEnv "NOKORI_STUB") pure vendor) pure chosen
   args <- getArgs
   let arg i = if length args > i then args !! i else ""
   case behavior of
@@ -105,6 +105,11 @@ runStub chosen = do
       _ <- installHandler sigTERM Ignore Nothing
       holdLock (arg 0)
       BC.putStrLn "ready"
+      sleepForever
+    -- ignore SIGTERM, hold the lock named by the first argument, stay silent
+    "hold" -> do
+      _ <- installHandler sigTERM Ignore Nothing
+      holdLock (arg 0)
       sleepForever
     -- start a grandchild that inherits stdout and ignores SIGTERM, then
     -- end: only killing the whole group closes stdout
@@ -146,18 +151,22 @@ expectedCodexLines =
   ]
 
 -- | A fake @codex app-server --stdio@. Every byte read from stdin is
--- appended to NOKORI_STUB_RECORD. A line that is not the next expected
+-- appended to NOKORI_STUB_CODEX_RECORD (or the third argument), and what
+-- it prints to NOKORI_STUB_CODEX_SENT. A line that is not the next expected
 -- client message records VIOLATION and ends the fake with status 3.
 fakeCodex :: String -> IO ()
 fakeCodex scenario = do
   args <- getArgs
   let fromArg i = if length args > i then Just (args !! i) else Nothing
-  recordFile <- maybe (fromArg 2) Just <$> lookupEnv "NOKORI_STUB_RECORD"
-  fixtureFile <- maybe (fromArg 3) Just <$> lookupEnv "NOKORI_STUB_FIXTURE"
+  recordFile <- maybe (fromArg 2) Just <$> lookupEnv "NOKORI_STUB_CODEX_RECORD"
+  fixtureFile <- maybe (fromArg 3) Just <$> lookupEnv "NOKORI_STUB_CODEX_FIXTURE"
+  sentFile <- lookupEnv "NOKORI_STUB_CODEX_SENT"
   fixture <- maybe (pure "{}") BS.readFile fixtureFile
   buffer <- newIORef BS.empty
   let rec bytes = maybe (pure ()) (`BS.appendFile` bytes) recordFile
-      say bytes = BS.hPut stdout (bytes <> "\n") >> hFlush stdout
+      say bytes = do
+        maybe (pure ()) (\f -> BS.appendFile f (bytes <> "\n")) sentFile
+        BS.hPut stdout (bytes <> "\n") >> hFlush stdout
       -- the next line from stdin, recording raw bytes; Nothing at EOF
       nextLine = do
         buf <- readIORef buffer
@@ -210,19 +219,33 @@ fakeCodex scenario = do
     "oversized" -> expect 0 >> BS.hPut stdout (BC.replicate 2000000 'x') >> hFlush stdout >> sleepForever
     "early-exit" -> expect 0
     "hang" -> expect 0 >> sleepForever
+    -- ignore SIGTERM, start a grandchild that ignores it too, holds the
+    -- pipe and the lock named by NOKORI_STUB_LOCK, and never answer
+    "hang-group" -> do
+      _ <- installHandler sigTERM Ignore Nothing
+      self <- getExecutablePath
+      lock <- maybe "" id <$> lookupEnv "NOKORI_STUB_LOCK"
+      envs <- getEnvironment
+      let envs' = ("NOKORI_STUB_FORCE", "1") : ("NOKORI_STUB", "hold") : filter ((`notElem` ["NOKORI_STUB", "NOKORI_STUB_FORCE"]) . fst) envs
+      _ <- createProcess (proc self [lock]) {env = Just envs', std_out = Inherit, std_in = NoStream}
+      expect 0
+      sleepForever
     _ -> exitWith (ExitFailure 98)
 
 -- | A fake @gh api /copilot_internal/user@: prints the fixture or fails as
--- the scenario says. Its arguments are recorded to NOKORI_STUB_RECORD.
+-- the scenario says. Its arguments are recorded to NOKORI_STUB_GH_RECORD and
+-- what it prints to NOKORI_STUB_GH_SENT.
 fakeGh :: String -> IO ()
 fakeGh scenario = do
   args <- getArgs
-  recordFile <- lookupEnv "NOKORI_STUB_RECORD"
+  recordFile <- lookupEnv "NOKORI_STUB_GH_RECORD"
   maybe (pure ()) (\f -> BS.appendFile f (BC.pack (unwords (take 4 args)) <> "\n")) recordFile
-  fixtureFile <- maybe (if length args > 4 then Just (args !! 4) else Nothing) Just <$> lookupEnv "NOKORI_STUB_FIXTURE"
-  let failWith code err = BS.hPut stderr err >> exitWith (ExitFailure code)
+  fixtureFile <- maybe (if length args > 4 then Just (args !! 4) else Nothing) Just <$> lookupEnv "NOKORI_STUB_GH_FIXTURE"
+  sentFile <- lookupEnv "NOKORI_STUB_GH_SENT"
+  let sent b = maybe (pure ()) (`BS.appendFile` b) sentFile
+      failWith code err = sent err >> BS.hPut stderr err >> exitWith (ExitFailure code)
   case scenario of
-    "ok" -> maybe (pure "{}") BS.readFile fixtureFile >>= BS.hPut stdout
+    "ok" -> maybe (pure "{}") BS.readFile fixtureFile >>= \b -> sent b >> BS.hPut stdout b
     "not-logged-in" -> failWith 4 "To get started with GitHub CLI, please run:  gh auth login\nCANARY-STDERR\n"
     "401" -> failWith 1 "gh: Bad credentials (HTTP 401)\nCANARY-STDERR\n"
     "403" -> failWith 1 "gh: Resource not accessible by integration (HTTP 403)\nCANARY-STDERR\n"

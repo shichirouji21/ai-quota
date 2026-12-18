@@ -50,11 +50,13 @@ library
     Nokori.Seam.Http
     Nokori.Seam.Process
     Nokori.Select
+    Nokori.Sources
     Nokori.System
     Nokori.Time
     Nokori.Token
     Nokori.Trust
     Nokori.Version
+    Nokori.Wiring
   other-modules:    Paths_nokori_meter
   autogen-modules:  Paths_nokori_meter
   c-sources:        cbits/nokori_child.c

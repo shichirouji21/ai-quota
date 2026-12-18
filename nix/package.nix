@@ -25,8 +25,8 @@ let
   # The library, the executable and the test suite. The test suite runs in
   # this build; the executable is linked without Haskell shared libraries,
   # so neither GHC nor its libraries are in the runtime closure.
-  package = pkgs.haskell.lib.justStaticExecutables (hp.callPackage ({ mkDerivation }: mkDerivation {
-    buildTools = [ pkgs.removeReferencesTo ];
+  built = pkgs.haskell.lib.justStaticExecutables (hp.callPackage ({ mkDerivation }: mkDerivation {
+    buildTools = [ pkgs.removeReferencesTo pkgs.makeBinaryWrapper ];
     pname = "nokori-meter";
     inherit version src;
     isLibrary = true;
@@ -42,15 +42,29 @@ let
     testFlags = [ "--color=never" ];
     # The zone database is compiled into the program. The tzdata library
     # still embeds its own store paths for a file loader nokori does not
-    # use; they would pull GHC into the runtime closure.
+    # use; they would pull GHC into the runtime closure. Then the program
+    # is wrapped so that it trusts the pinned CA bundle by default
+    # (SSL_CERT_FILE, when set, still comes first).
     postInstall = ''
       remove-references-to -t ${hp.tzdata} -t ${hp.tzdata.data} "$out/bin/nokori"
+      wrapProgram "$out/bin/nokori" --set-default NOKORI_CA_BUNDLE "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
     '';
     description = "Remaining AI quota and personal spend for Codex, GitHub Copilot and Claude";
     homepage = "https://github.com/shichirouji21/nokori-meter";
     license = lib.licenses.mit;
     mainProgram = "nokori";
   }) { });
+
+  # The executable-level tests run once more against the installed
+  # program: wrapped, scrubbed and stripped as it is shipped.
+  package = built.overrideAttrs (_: {
+    doInstallCheck = true;
+    installCheckPhase = ''
+      runHook preInstallCheck
+      NOKORI_EXE="$out/bin/nokori" ./dist/build/nokori-test/nokori-test --pattern '/executable/' --color=never
+      runHook postInstallCheck
+    '';
+  });
 in
 {
   inherit package version;

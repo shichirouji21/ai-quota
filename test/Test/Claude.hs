@@ -15,7 +15,13 @@ import System.Exit (ExitCode (..))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
 
+import qualified Data.ByteString.Char8 as BC
+import qualified Data.Text.Encoding as TE
+import Nokori.App (ConfigRead (..), World (..))
+import qualified Nokori.App as App
 import Nokori.Cache
+import Nokori.Config (decodeConfig)
+import Nokori.Sources (Seams (..), buildJobs)
 import Nokori.Config (ClaudeMode (..))
 import Nokori.Coordinator
 import Nokori.Model
@@ -35,6 +41,7 @@ tests =
     , testGroup "parsing" parsingTests
     , testGroup "normalization" normalizationTests
     , testGroup "session job" jobTests
+    , testGroup "wiring" wiringTests
     ]
 
 -- ---------------------------------------------------------------------------
@@ -454,3 +461,80 @@ jobTests =
           rest = BS.drop (BS.length key + 4) b
           (_, after) = BS.breakSubstring "\"" rest
       in a <> "\"" <> key <> "\":\"" <> value <> after
+
+-- ---------------------------------------------------------------------------
+-- The whole program with the real sources and coordinator, fake seams
+
+-- | Run nokori in-process: the given configuration and environment, the
+-- fakes for processes, files and HTTP. Output, stderr and exit code.
+runProgram :: Fake -> BS.ByteString -> [(String, String)] -> [String] -> IO (Int, BS.ByteString, BS.ByteString)
+runProgram f config envs args = do
+  out <- newIORef ""
+  err <- newIORef ""
+  let cs = seams f True
+      srcSeams = Seams (seamProcesses cs) (seamFiles cs) (seamHttp cs) (`lookup` (("HOME", "/h") : envs)) (pure at) True
+      fetch cfg noCache providers = do
+        jobs <- buildJobs srcSeams cfg providers
+        t0 <- getMonotonicTime
+        runs <- runJobs (pure at) (if noCache then Nothing else Just (cacheOf f)) (t0 + 5) (concatMap snd jobs)
+        let regroup [] _ = []
+            regroup ((p, js) : rest) rs = let (mine, others) = splitAt (length js) rs in (p, mine) : regroup rest others
+        pure (regroup jobs runs)
+      world =
+        World
+          { worldEnv = \v -> pure (lookup v (("HOME", "/h") : envs))
+          , worldReadConfig = \_ -> pure (ConfigBytes config)
+          , worldNow = pure at
+          , worldZone = pure utcZone
+          , worldStdoutIsTerminal = pure False
+          , worldOut = \t -> modifyIORef' out (<> TE.encodeUtf8 t)
+          , worldErr = \t -> modifyIORef' err (<> TE.encodeUtf8 t)
+          , worldFetch = fetch
+          }
+  code <- App.run world (map T.pack args)
+  (,,) code <$> readIORef out <*> readIORef err
+
+claudeOnly :: BS.ByteString
+claudeOnly = "[providers.codex]\nenabled = false\n[providers.copilot]\nenabled = false\n"
+
+wiringTests :: [TestTree]
+wiringTests =
+  [ testCase "canaries reach the Claude source and leave through no format, stderr or cache entry" $ do
+      f <- newFake
+      usage <- fixture "oauth_usage_ultra.json"
+      let usage' = BC.init (BC.dropWhileEnd (`elem` (" \n" :: String)) usage) <> ",\"CANARY_CODENAME\":{\"secret\":\"CANARY-VALUE\"},\"limits_extra\":\"canary.alice@example.com\"}"
+      writeIORef (fakeResponse f) (Right (Response 200 usage'))
+      runs <- mapM (runProgram f claudeOnly [] . (<> ["--debug"])) [[], ["--json"], ["--compact"], ["--statusline"]]
+      mapM_ (\(code, _, _) -> code @?= 0) runs
+      entries <- readIORef (fakeEntries f)
+      let texts = concat [[o, e] | (_, o, e) <- runs] <> map (encodeEntry . snd) entries
+          canaries = ["CANARY", "canary", "alice", "sk-ant"]
+      assertBool "an entry was cached" (not (null entries))
+      -- the canaries were in what the source received
+      received <- (<>) <$> pure usage' <*> pure (identityJson <> credentialJson <> authJson)
+      [c | c <- canaries, c `BS.isInfixOf` received] @?= canaries
+      [c | c <- canaries, any (c `BS.isInfixOf`) texts] @?= []
+  , testCase "Claude disabled: no process, no file, no request" $ do
+      f <- newFake
+      (code, _, _) <- runProgram f "[providers.claude]\nenabled = false\n[providers.codex]\nenabled = false\n" [] ["--provider", "copilot", "--no-cache"]
+      calls <- readIORef (fakeCalls f)
+      reqs <- readIORef (fakeRequests f)
+      (code, [c | c <- programs calls, "security" `isInfixOf` c || "claude" `isInfixOf` c], reqs) @?= (1, [], [])
+      programs calls @?= ["gh api /copilot_internal/user -H Accept: application/json"]
+  , testCase "admin billing that cannot be contacted: spend unavailable naming the variable; the windows still answer" $ do
+      f <- newFake
+      (code, out, _) <- runProgram f (claudeOnly <> "[providers.claude]\nmode = \"enterprise\"\n[providers.claude.billing]\nadmin_key_env = \"MY_ADMIN_KEY\"\nuser_id = \"user_01\"\n") [] ["--json"]
+      code @?= 0
+      assertBool (BC.unpack out) ("billing_key_unset" `BS.isInfixOf` out && "environment variable MY_ADMIN_KEY is not set" `BS.isInfixOf` out)
+      reqs <- readIORef (fakeRequests f)
+      map requestPath reqs @?= ["/api/oauth/usage"]
+  , testCase "only admin spend wanted: the session source is not started" $ do
+      f <- newFake
+      let cfg = claudeOnly <> "[providers.claude]\nmode = \"console\"\nfive_hour = false\nweekly = false\nfable_weekly = false\nother_weekly = false\n[providers.claude.billing]\nadmin_key_env = \"MY_ADMIN_KEY\"\n"
+      (_, out, _) <- runProgram f cfg [] ["--statusline"]
+      calls <- readIORef (fakeCalls f)
+      (calls, out) @?= ([], "claude unavail\n")
+  , testCase "the configuration used by these tests is valid" $
+      either (assertFailure . show) (const (pure ())) (decodeConfig claudeOnly)
+  ]
+

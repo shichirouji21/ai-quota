@@ -10,7 +10,14 @@ import qualified Data.ByteString.Char8 as BC
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
-import System.Directory (createDirectoryIfMissing, findExecutable)
+import Control.Concurrent (threadDelay)
+import Data.Bits ((.&.))
+import Data.List (isPrefixOf, sortOn)
+import GHC.Clock (getMonotonicTime)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable, listDirectory, makeAbsolute)
+import System.Posix.Files (fileMode, getFileStatus)
+import Test.Process (lockHeld)
+import Test.Stub (installStubs)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
@@ -19,13 +26,13 @@ import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar)
 import System.IO (hClose)
 import System.Process (CreateProcess (..), StdStream (..), createProcess, proc, waitForProcess)
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (Assertion, assertFailure, testCase, (@?=))
+import Test.Tasty.HUnit (Assertion, assertBool, assertFailure, testCase, (@?=))
 
 tests :: TestTree
 tests =
   testGroup
     "executable"
-    [ testCase "--version" $ expect Nothing ["--version"] (ExitSuccess, "nokori 1.0.0\n", "")
+    $ endToEndTests <> [ testCase "--version" $ expect Nothing ["--version"] (ExitSuccess, "nokori 1.0.0\n", "")
     , testCase "--help does not read an invalid configuration" $ do
         (code, out, err) <- runNokori (Just invalidConfig) ["--help"]
         (code, T.take 20 out, err) @?= (ExitSuccess, "Usage: nokori [OPTIO", "")
@@ -117,3 +124,201 @@ nokoriExe = do
   case fromEnv of
     Just p | not (null p) -> pure p
     _ -> findExecutable "nokori" >>= maybe (assertFailure "no nokori executable: set NOKORI_EXE") pure
+
+-- ---------------------------------------------------------------------------
+-- End to end, with stub vendor programs on PATH
+
+-- | A hermetic scene: a temporary home with Codex and gh logins (file
+-- stamps only), stub vendor programs as the only PATH entry, a cache
+-- directory, Claude disabled by configuration (its Keychain and network
+-- are never reached in these tests) and no usable TLS trust.
+data Scene = Scene
+  { sceneDir :: FilePath
+  , sceneHome :: FilePath
+  , sceneCache :: FilePath
+  , sceneEnv :: [(String, String)]
+  }
+
+withScene :: (Scene -> IO a) -> IO a
+withScene act = withSystemTempDirectory "nokori-e2e" $ \dir -> do
+  let home = dir </> "home"
+      bin = dir </> "bin"
+      cache = dir </> "cache"
+  mapM_ (createDirectoryIfMissing True) [home </> ".codex", home </> ".gh", home </> ".config" </> "nokori-meter", bin]
+  installStubs bin
+  BS.writeFile (home </> ".codex" </> "auth.json") "{}"
+  BS.writeFile (home </> ".gh" </> "hosts.yml") "github.com:\n"
+  BS.writeFile (home </> ".config" </> "nokori-meter" </> "config.toml") "[providers.claude]\nenabled = false\n"
+  codexFixture <- makeAbsolute "test/fixtures/codex/rate_limits_ok.json"
+  ghFixture <- makeAbsolute "test/fixtures/copilot/user_business.json"
+  act
+    Scene
+      { sceneDir = dir
+      , sceneHome = home
+      , sceneCache = cache
+      , sceneEnv =
+          [ ("HOME", home)
+          , ("XDG_CACHE_HOME", cache)
+          , ("PATH", bin)
+          , ("CODEX_HOME", home </> ".codex")
+          , ("GH_CONFIG_DIR", home </> ".gh")
+          , ("CLAUDE_CONFIG_DIR", home </> ".claude-test")
+          , ("SSL_CERT_FILE", dir </> "no-such-bundle.pem")
+          , ("LC_ALL", "C")
+          , ("TERM", "dumb")
+          , ("TZ", "UTC")
+          , ("NOKORI_STUB_CODEX", "ok")
+          , ("NOKORI_STUB_CODEX_FIXTURE", codexFixture)
+          , ("NOKORI_STUB_CODEX_RECORD", dir </> "codex.record")
+          , ("NOKORI_STUB_CODEX_SENT", dir </> "codex.sent")
+          , ("NOKORI_STUB_GH", "ok")
+          , ("NOKORI_STUB_GH_FIXTURE", ghFixture)
+          , ("NOKORI_STUB_GH_RECORD", dir </> "gh.record")
+          , ("NOKORI_STUB_GH_SENT", dir </> "gh.sent")
+          ]
+      }
+
+-- | Run nokori in the scene with some variables replaced.
+runIn :: Scene -> [(String, String)] -> [String] -> IO (ExitCode, Text, Text)
+runIn scene overrides = invoke (overrides <> [kv | kv@(k, _) <- sceneEnv scene, k `notElem` map fst overrides])
+
+-- | How many times a stub vendor was started (from its record).
+starts :: Scene -> String -> IO Int
+starts scene vendor = do
+  let f = sceneDir scene </> (vendor <> ".record")
+      started = if vendor == "gh" then ("api" `BC.isPrefixOf`) else ("{\"id\":1," `BC.isPrefixOf`)
+  exists <- doesFileExist f
+  if not exists then pure 0 else length . filter started . BC.lines <$> BS.readFile f
+
+-- | Replace the first occurrence.
+replaceOnce :: BS.ByteString -> BS.ByteString -> BS.ByteString -> BS.ByteString
+replaceOnce old new bytes =
+  let (a, b) = BS.breakSubstring old bytes
+  in if BS.null b then bytes else a <> new <> BS.drop (BS.length old) b
+
+writeConfig :: Scene -> BS.ByteString -> IO ()
+writeConfig scene = BS.writeFile (sceneHome scene </> ".config" </> "nokori-meter" </> "config.toml")
+
+-- | Every file under a directory, with its contents.
+filesUnder :: FilePath -> IO [(FilePath, BS.ByteString)]
+filesUnder dir = do
+  exists <- doesDirectoryExist dir
+  if not exists
+    then pure []
+    else do
+      names <- listDirectory dir
+      concat <$> mapM (\n -> do
+        let p = dir </> n
+        isDir <- doesDirectoryExist p
+        if isDir then filesUnder p else (\b -> [(p, b)]) <$> BS.readFile p) names
+
+-- | The canary scan: every canary found in the given texts.
+leaks :: [BS.ByteString] -> [BS.ByteString] -> [BS.ByteString]
+leaks canaries texts = [c | c <- canaries, any (c `BS.isInfixOf`) texts]
+
+endToEndTests :: [TestTree]
+endToEndTests =
+  [ testCase "status line from stub vendors" $ withScene $ \scene -> do
+      r <- runIn scene [] ["--statusline"]
+      r @?= (ExitSuccess, "codex 5h:27% wk:59% | copilot premium:12%\n", "")
+  , testCase "every format under LC_ALL=C; compact output carries UTF-8 bytes" $ withScene $ \scene -> do
+      json@(_, j, _) <- runIn scene [] ["--json"]
+      compact@(_, c, _) <- runIn scene [] ["--compact"]
+      status <- runIn scene [] ["--statusline"]
+      human@(_, h, _) <- runIn scene [] []
+      mapM_ (\(code, _, err) -> (code, err) @?= (ExitSuccess, "")) [json, compact, status, human]
+      assertBool (T.unpack c) ("5h 27% \x00b7 weekly 59%" `T.isInfixOf` c)
+      assertBool "schema" ("\"schema_version\": 2" `T.isInfixOf` j)
+      assertBool "ASCII bars off a terminal" ("[###-------]" `T.isInfixOf` h)
+  , testCase "a disabled provider is never started; enabled, it is (control)" $ withScene $ \scene -> do
+      writeConfig scene "[providers.claude]\nenabled = false\n[providers.copilot]\nenabled = false\n"
+      _ <- runIn scene [] ["--no-cache"]
+      disabled <- (,) <$> starts scene "codex" <*> starts scene "gh"
+      writeConfig scene "[providers.claude]\nenabled = false\n"
+      _ <- runIn scene [] ["--no-cache"]
+      enabled <- (,) <$> starts scene "codex" <*> starts scene "gh"
+      (disabled, enabled) @?= ((1, 0), (2, 1))
+  , testCase "--provider starts only that provider" $ withScene $ \scene -> do
+      _ <- runIn scene [] ["--provider", "copilot", "--no-cache"]
+      (,) <$> starts scene "codex" <*> starts scene "gh" >>= (@?= (0, 1))
+  , testCase "a usage error and --help start nothing" $ withScene $ \scene -> do
+      writeConfig scene "[providers.codex]\nenabled = \"yes\"\n"
+      (code, out, _) <- runIn scene [] []
+      _ <- runIn scene [] ["--help"]
+      (code, out) @?= (ExitFailure 2, "")
+      (,) <$> starts scene "codex" <*> starts scene "gh" >>= (@?= (0, 0))
+  , testCase "a second run within the TTL starts no process; --no-cache starts them again" $ withScene $ \scene -> do
+      first <- runIn scene [] ["--statusline"]
+      second <- runIn scene [] ["--statusline"]
+      afterHit <- (,) <$> starts scene "codex" <*> starts scene "gh"
+      third <- runIn scene [] ["--statusline", "--no-cache"]
+      afterBypass <- (,) <$> starts scene "codex" <*> starts scene "gh"
+      (afterHit, afterBypass) @?= ((1, 1), (2, 2))
+      (first, second, third) @?= (first, first, first)
+  , testCase "cache directory 0700, entries 0600, one per source" $ withScene $ \scene -> do
+      _ <- runIn scene [] []
+      let dir = sceneCache scene </> "nokori-meter"
+      names <- listDirectory dir
+      let names' = filter (not . ("." `isPrefixOf`)) names
+      (length names, sortOn id names') @?= (2, ["codex_app_server.json", "copilot_user.json"])
+      dirMode <- fileMode' dir
+      modes <- mapM (fileMode' . (dir </>)) names'
+      (dirMode, modes) @?= (0o700, [0o600, 0o600])
+  , testCase "a rewritten login file misses the cache" $ withScene $ \scene -> do
+      _ <- runIn scene [] []
+      threadDelay 20000
+      BS.writeFile (sceneHome scene </> ".gh" </> "hosts.yml") "github.com:\n  user: someone-else\n"
+      _ <- runIn scene [] []
+      (,) <$> starts scene "codex" <*> starts scene "gh" >>= (@?= (1, 2))
+  , testCase "a token variable for gh disables its cache" $ withScene $ \scene -> do
+      _ <- runIn scene [("GH_TOKEN", "CANARY-GH-TOKEN")] []
+      (_, out, err) <- runIn scene [("GH_TOKEN", "CANARY-GH-TOKEN")] ["--json", "--debug"]
+      starts scene "gh" >>= (@?= 2)
+      assertBool "token not shown" (not ("CANARY" `T.isInfixOf` (out <> err)))
+  , testCase "canaries reach the providers and leave through no output, stderr or cache file" $ withScene $ \scene -> do
+      let canaryDir = sceneDir scene </> "canary"
+      createDirectoryIfMissing True canaryDir
+      codexFixture <- BS.readFile "test/fixtures/codex/rate_limits_ok.json"
+      ghFixture <- BS.readFile "test/fixtures/copilot/user_business.json"
+      let codexCanary = replaceOnce "\"rateLimits\": {" "\"accountId\": \"CANARY-CODEX-ACCOUNT\", \"rateLimits\": {\"limitName\": \"CANARY-LIMIT-NAME\"," codexFixture
+          ghCanary = replaceOnce "\"login\": \"REDACTED_USER\"" "\"login\": \"canary-alice-example\", \"organization_name\": \"CANARY Org Inc\", \"tracking\": \"ghu_CANARYTOKEN0123456789\"" ghFixture
+          canaries = ["CANARY", "canary", "alice", "ghu_"]
+      BS.writeFile (canaryDir </> "codex.json") codexCanary
+      BS.writeFile (canaryDir </> "gh.json") ghCanary
+      let fixtures = [("NOKORI_STUB_CODEX_FIXTURE", canaryDir </> "codex.json"), ("NOKORI_STUB_GH_FIXTURE", canaryDir </> "gh.json")]
+      answers <- mapM (runIn scene fixtures) [["--debug"], ["--json", "--debug"], ["--compact"], ["--statusline"]]
+      failures <- mapM (runIn scene [("NOKORI_STUB_CODEX", "rpc-error"), ("NOKORI_STUB_GH", "not-logged-in")]) [["--debug", "--no-cache"], ["--json", "--debug", "--no-cache"]]
+      sent <- mapM (BS.readFile . (sceneDir scene </>)) ["codex.sent", "gh.sent"]
+      -- each canary was in what the providers received
+      leaks canaries sent @?= canaries
+      cacheFiles <- filesUnder (sceneCache scene)
+      assertBool "cache files written" (not (null cacheFiles))
+      let outputs = concat [[TE.encodeUtf8 o, TE.encodeUtf8 e] | (_, o, e) <- answers <> failures] <> map snd cacheFiles
+      leaks canaries outputs @?= []
+  , testCase "the canary scan finds a leak (control)" $
+      leaks ["CANARY"] ["ok", "a CANARY here"] @?= ["CANARY"]
+  , testCase "exit 1 when every provider fails" $ withScene $ \scene -> do
+      r <- runIn scene [("NOKORI_STUB_CODEX", "malformed"), ("NOKORI_STUB_GH", "not-logged-in")] ["--statusline"]
+      r @?= (ExitFailure 1, "codex err | copilot auth\n", "")
+  , testCase "a source that ignores SIGTERM and whose grandchild holds the pipe: output in time, no process left" $ withScene $ \scene -> do
+      let lock = sceneDir scene </> "lock"
+      t0 <- getMonotonicTime
+      r <- runIn scene [("NOKORI_STUB_CODEX", "hang-group"), ("NOKORI_STUB_LOCK", lock)] ["--provider", "codex", "--statusline"]
+      t1 <- getMonotonicTime
+      r @?= (ExitFailure 1, "codex err\n", "")
+      -- the Codex exchange's own 15 s limit, the 2 s kill grace, start-up
+      assertBool ("elapsed " <> show (t1 - t0)) (t1 - t0 >= 15 && t1 - t0 < 15 + 2.5 + 3)
+      exists <- doesFileExist lock
+      assertBool "the grandchild took its lock (control)" exists
+      held <- lockHeld lock
+      assertBool "no process of the group is left" (not held)
+  , testCase "local times use the built-in zone database when the system has none" $ withScene $ \scene -> do
+      let emptyZones = sceneDir scene </> "zoneinfo"
+      createDirectoryIfMissing True emptyZones
+      (_, cph, _) <- runIn scene [("TZ", "Europe/Copenhagen"), ("TZDIR", emptyZones)] ["--provider", "copilot"]
+      (_, utc', _) <- runIn scene [("TZ", "UTC"), ("TZDIR", emptyZones)] ["--provider", "copilot", "--no-cache"]
+      assertBool (T.unpack cph) ("reset 02:00" `T.isInfixOf` cph)
+      assertBool (T.unpack utc') ("reset 00:00" `T.isInfixOf` utc')
+  ]
+  where
+    fileMode' p = fromIntegral . (.&. 0o777) . fileMode <$> getFileStatus p :: IO Int

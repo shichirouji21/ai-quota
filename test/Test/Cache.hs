@@ -210,6 +210,10 @@ fileTests =
       saveEntry c (entry at StoredRateLimited)
       (,) <$> mode dir <*> mode (dir </> "codex_app_server.json") >>= (@?= (0o700, 0o600))
       loadEntry c SourceCodexAppServer >>= (@?= Just (entry at StoredRateLimited))
+  , testCase "missing parent directories are created" $ withSystemTempDirectory "cache" $ \tmp -> do
+      let dir = tmp </> "not" </> "yet" </> "nokori-meter"
+      saveEntry (realCacheFiles dir) (entry at StoredRateLimited)
+      mode dir >>= (@?= 0o700)
   , testCase "a read creates nothing" $ withSystemTempDirectory "cache" $ \tmp -> do
       let dir = tmp </> "nokori-meter"
       loadEntry (realCacheFiles dir) SourceCodexAppServer >>= (@?= Nothing)

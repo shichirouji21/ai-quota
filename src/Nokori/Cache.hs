@@ -35,8 +35,8 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Time (NominalDiffTime, UTCTime, diffUTCTime)
-import System.Directory (createDirectory, removeFile, renameFile)
-import System.FilePath (isAbsolute, (</>))
+import System.Directory (createDirectory, createDirectoryIfMissing, removeFile, renameFile)
+import System.FilePath (isAbsolute, takeDirectory, (</>))
 import System.IO (hClose)
 import System.Posix.Files (fileMode, getSymbolicLinkStatus, isDirectory, setFileMode)
 import System.Posix.Temp (mkstemp)
@@ -449,7 +449,10 @@ realCacheFiles dir =
     save e = do
       st <- try (getSymbolicLinkStatus dir)
       case st of
-        Left (_ :: IOException) -> createDirectory dir >> setFileMode dir 0o700
+        Left (_ :: IOException) -> do
+          createDirectoryIfMissing True (takeDirectory dir)
+          createDirectory dir
+          setFileMode dir 0o700
         Right s -> do
           unless (isDirectory s) (ioError (userError "cache path is not a directory"))
           when (fileMode s .&. 0o777 /= 0o700) (setFileMode dir 0o700)
