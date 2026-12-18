@@ -332,18 +332,22 @@ endToEndTests =
   , testCase "exit 1 when every provider fails" $ withScene $ \scene -> do
       r <- runIn scene [("NOKORI_STUB_CODEX", "malformed"), ("NOKORI_STUB_GH", "not-logged-in")] ["--statusline"]
       r @?= (ExitFailure 1, "codex err | copilot auth\n", "")
-  , testCase "a source that ignores SIGTERM and whose grandchild holds the pipe: output in time, no process left" $ withScene $ \scene -> do
+  , testCase "a Codex that ignores SIGTERM and whose grandchild holds the pipe: Copilot intact, output in time, no process left" $ withScene $ \scene -> do
       let lock = sceneDir scene </> "lock"
+          childLock = lock <> ".child"
       t0 <- getMonotonicTime
-      r <- runIn scene [("NOKORI_STUB_CODEX", "hang-group"), ("NOKORI_STUB_LOCK", lock)] ["--provider", "codex", "--statusline"]
+      r <- runIn scene [("NOKORI_STUB_CODEX", "hang-group"), ("NOKORI_STUB_LOCK", lock)] ["--statusline", "--no-cache"]
       t1 <- getMonotonicTime
-      r @?= (ExitFailure 1, "codex err\n", "")
+      r @?= (ExitSuccess, "codex err | copilot premium:12%\n", "")
       -- the Codex exchange's own 15 s limit, the 2 s kill grace, start-up
       assertBool ("elapsed " <> show (t1 - t0)) (t1 - t0 >= 15 && t1 - t0 < 15 + 2.5 + 3)
-      exists <- doesFileExist lock
-      assertBool "the grandchild took its lock (control)" exists
-      held <- lockHeld lock
-      assertBool "no process of the group is left" (not held)
+      taken <- mapM doesFileExist [childLock, lock]
+      assertBool "child and grandchild took their locks (control)" (and taken)
+      held <- mapM lockHeld [childLock, lock]
+      held @?= [False, False]
+  , testCase "a Codex answering garbage leaves Copilot intact" $ withScene $ \scene -> do
+      r <- runIn scene [("NOKORI_STUB_CODEX", "malformed")] ["--statusline", "--no-cache"]
+      r @?= (ExitSuccess, "codex err | copilot premium:12%\n", "")
   , testCase "local times use the built-in zone database when the system has none" $ withScene $ \scene -> do
       let emptyZones = sceneDir scene </> "zoneinfo"
       createDirectoryIfMissing True emptyZones

@@ -112,6 +112,7 @@ test-suite nokori-test
     Test.Process
     Test.Render
     Test.Select
+    Test.Sources
     Test.Structure
     Test.Stub
     Test.Support

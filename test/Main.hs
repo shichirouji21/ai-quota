@@ -18,6 +18,7 @@ import qualified Test.Money
 import qualified Test.Process
 import qualified Test.Render
 import qualified Test.Select
+import qualified Test.Sources
 import qualified Test.Structure
 import qualified Test.Stub
 import qualified Test.Time
@@ -50,6 +51,7 @@ runTests =
       , Test.Codex.tests
       , Test.Copilot.tests
       , Test.Claude.tests
+      , Test.Sources.tests
       , Test.Http.tests
       , Test.Structure.tests
       , Test.Render.tests

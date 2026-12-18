@@ -5,24 +5,24 @@ module Test.Claude (tests) where
 import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as BC
 import Data.IORef
 import Data.List (isInfixOf)
 import Data.Maybe (isJust, isNothing)
 import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
 import Data.Time (UTCTime, addUTCTime)
 import GHC.Clock (getMonotonicTime)
+import Network.Socket (Family (AF_INET), SockAddr (SockAddrInet), SocketType (Stream), bind, close, defaultProtocol, socket, socketPort, tupleToHostAddress)
+import Control.Exception (bracket)
 import System.Exit (ExitCode (..))
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, assertFailure, testCase, (@?=))
 
-import qualified Data.ByteString.Char8 as BC
-import qualified Data.Text.Encoding as TE
 import Nokori.App (ConfigRead (..), World (..))
 import qualified Nokori.App as App
 import Nokori.Cache
-import Nokori.Config (decodeConfig)
-import Nokori.Sources (Seams (..), buildJobs)
-import Nokori.Config (ClaudeMode (..))
+import Nokori.Config (ClaudeMode (..), decodeConfig)
 import Nokori.Coordinator
 import Nokori.Model
 import Nokori.Money (Money (..), usd)
@@ -31,6 +31,8 @@ import Nokori.Provider.Json (parseObject)
 import Nokori.Seam.Files
 import Nokori.Seam.Http
 import Nokori.Seam.Process
+import Nokori.Sources (Seams (..), buildJobs)
+import Test.Http (loopback, respond, withRecordingServer)
 import Test.Support
 
 tests :: TestTree
@@ -468,11 +470,15 @@ jobTests =
 -- | Run nokori in-process: the given configuration and environment, the
 -- fakes for processes, files and HTTP. Output, stderr and exit code.
 runProgram :: Fake -> BS.ByteString -> [(String, String)] -> [String] -> IO (Int, BS.ByteString, BS.ByteString)
-runProgram f config envs args = do
+runProgram f = runProgramWith f (seamHttp (seams f True))
+
+-- | The same with another HTTP seam (the real one, against loopback).
+runProgramWith :: Fake -> IO Http -> BS.ByteString -> [(String, String)] -> [String] -> IO (Int, BS.ByteString, BS.ByteString)
+runProgramWith f http config envs args = do
   out <- newIORef ""
   err <- newIORef ""
   let cs = seams f True
-      srcSeams = Seams (seamProcesses cs) (seamFiles cs) (seamHttp cs) (`lookup` (("HOME", "/h") : envs)) (pure at) True
+      srcSeams = Seams (seamProcesses cs) (seamFiles cs) http (`lookup` (("HOME", "/h") : envs)) (pure at) True
       fetch cfg noCache providers = do
         jobs <- buildJobs srcSeams cfg providers
         t0 <- getMonotonicTime
@@ -534,6 +540,26 @@ wiringTests =
       (_, out, _) <- runProgram f cfg [] ["--statusline"]
       calls <- readIORef (fakeCalls f)
       (calls, out) @?= ([], "claude unavail\n")
+  , testCase "real HTTP failures of a request carrying the token expose nothing" $ do
+      -- an error answer that echoes the request (token included), a server
+      -- error doing the same, garbage, and a refused connection
+      let echo status req = respond status ("{\"error\":\"CANARY " <> req <> "\"}") req
+      refused <- bracket (socket AF_INET Stream defaultProtocol) close $ \sock -> do
+        bind sock (SockAddrInet 0 (tupleToHostAddress (127, 0, 0, 1)))
+        fromIntegral <$> socketPort sock
+      forM_ [Just (echo 401), Just (echo 503), Just (\req -> respond 200 ("<html>CANARY " <> req) req), Nothing] $ \handler -> do
+        let withServer act = case handler of
+              Just h -> withRecordingServer h (\port _ reqs -> act port (Just reqs))
+              Nothing -> act refused Nothing
+        withServer $ \port reqs -> do
+          f <- newFake
+          runs <- mapM (\a -> runProgramWith f (newHttpFor defaultHttpLimits (loopback port) Nothing) claudeOnly [] (a <> ["--debug", "--no-cache"])) [[], ["--json"], ["--compact"], ["--statusline"]]
+          case reqs of
+            Just r -> readIORef r >>= \rs -> assertBool "the token reached the server (control)" (any ("Bearer CANARY-TOKEN" `BS.isInfixOf`) rs)
+            Nothing -> pure ()
+          let texts = concat [[o, e] | (_, o, e) <- runs]
+          [c | c <- ["CANARY", "canary", "alice", "Bearer"], any (c `BS.isInfixOf`) texts] @?= []
+          mapM_ (\(code, _, _) -> code @?= 1) runs
   , testCase "the configuration used by these tests is valid" $
       either (assertFailure . show) (const (pure ())) (decodeConfig claudeOnly)
   ]

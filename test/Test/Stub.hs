@@ -225,6 +225,7 @@ fakeCodex scenario = do
       _ <- installHandler sigTERM Ignore Nothing
       self <- getExecutablePath
       lock <- maybe "" id <$> lookupEnv "NOKORI_STUB_LOCK"
+      holdLock (if null lock then "" else lock <> ".child")
       envs <- getEnvironment
       let envs' = ("NOKORI_STUB_FORCE", "1") : ("NOKORI_STUB", "hold") : filter ((`notElem` ["NOKORI_STUB", "NOKORI_STUB_FORCE"]) . fst) envs
       _ <- createProcess (proc self [lock]) {env = Just envs', std_out = Inherit, std_in = NoStream}

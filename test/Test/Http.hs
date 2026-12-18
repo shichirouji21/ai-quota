@@ -1,5 +1,5 @@
 -- | The real HTTP seam against loopback servers, plain and TLS.
-module Test.Http (tests) where
+module Test.Http (tests, withRecordingServer, respond, loopback) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Exception (SomeException, bracket, finally, try)
