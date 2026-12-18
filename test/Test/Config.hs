@@ -6,6 +6,7 @@ import qualified Data.ByteString.Char8 as BC
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
+import qualified Data.Text.IO as TIO
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertFailure, testCase, (@?=))
 
@@ -22,6 +23,12 @@ tests =
     , testCase "the documented example is accepted" $
         fmap (claudeBilling . cfgClaude) (parseConfig documented)
           @?= Right (Just (Billing (Just "NOKORI_ANTHROPIC_ADMIN_KEY") (Just "user_01ExampleUser") (Just 100)))
+    , testCase "README's configuration example is accepted as written" $ do
+        readme <- TIO.readFile "README.md"
+        let block = T.unlines . takeWhile (/= "```") . drop 1 . dropWhile (/= "```toml") . drop 1 . dropWhile (/= "<!-- example: config -->") $ T.lines readme
+        assertBool "the example was found" ("[providers.claude.billing]" `T.isInfixOf` block)
+        fmap (\c -> (codexFiveHour (cfgCodex c), claudeMode (cfgClaude c), claudeBilling (cfgClaude c))) (parseConfig block)
+          @?= Right (False, ModeAuto, Just (Billing (Just "NOKORI_ANTHROPIC_ADMIN_KEY") (Just "user_01ExampleUser") (Just 100)))
     , testGroup "switches" switchTests
     , testGroup "rejected" rejectedTests
     , testGroup "messages" messageTests

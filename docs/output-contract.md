@@ -13,8 +13,8 @@ zone set to UTC.
 - **JSON** carries `schema_version`. This document describes version **2**.
   Members may be added within a version; removing or renaming a member, or
   changing its type or meaning, increases the version. Version 1 was the
-  unversioned output of the earlier Python tool `ai-quota` (see the README's
-  upgrade notes).
+  unversioned output of the earlier Python tool (see the README's upgrade
+  notes).
 - **Status line**: the grammar and the tokens below are stable; new metrics
   appear as new `label:value` items.
 - **Human** and **compact** output are for people. Their wording and layout
