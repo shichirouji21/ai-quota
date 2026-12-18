@@ -28,7 +28,7 @@ module Nokori.Seam.Process
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.MVar
 import Control.Exception (IOException, SomeException, catch, finally, try, uninterruptibleMask_)
-import Control.Monad (forM, void)
+import Control.Monad (forM, void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.IORef
@@ -39,7 +39,7 @@ import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
 import System.IO (BufferMode (..), Handle, hClose, hFlush, hSetBinaryMode, hSetBuffering)
 import System.IO.Error (isDoesNotExistError)
-import System.Posix.Signals (Signal, signalProcessGroup, sigKILL, sigTERM)
+import System.Posix.Signals (Signal, nullSignal, signalProcessGroup, sigKILL, sigTERM)
 import System.Posix.Types (CPid (..))
 import System.Process
   ( CreateProcess (..)
@@ -177,6 +177,20 @@ stopChild times c = do
   signalChild c sigKILL
   _ <- waitTerminated c (stopKillWait times)
   void (reapIfDone c)
+  awaitGroupGone c (stopKillWait times)
+
+-- | Wait until no member of the child's group is left, at most the given
+-- time. After the reap only the null signal is used: it delivers nothing,
+-- so a group id that was meanwhile reused is never signalled; at worst
+-- the wait runs to its end.
+awaitGroupGone :: Child -> Double -> IO ()
+awaitGroupGone c secs = do
+  end <- (+ secs) <$> getMonotonicTime
+  let loop = do
+        alive <- (True <$ signalProcessGroup nullSignal (childPid c)) `catch` \(_ :: IOException) -> pure False
+        now <- getMonotonicTime
+        when (alive && now < end) (threadDelay 2000 >> loop)
+  loop
 
 -- | Close the registry and stop every child it holds, at most the grace
 -- and the kill wait later.
@@ -304,24 +318,41 @@ realCapture reg times sp lim = do
       prepare hin hout herr
       hClose hin `catch` \(_ :: IOException) -> pure ()
       let end = start + limitSeconds lim
+      outVar <- newEmptyMVar
       errVar <- newEmptyMVar
+      _ <- forkIO (readAll end (limitTotal lim) hout >>= putMVar outVar)
       _ <- forkIO (drainPrefix (limitStderr lim) herr >>= putMVar errVar)
-      out <- readAll end (limitTotal lim) hout
-      case out of
+      -- until the program ends (still unreaped), stdout fails, or the
+      -- deadline passes
+      let await = do
+            out <- tryReadMVar outVar
+            case out of
+              Just (Left f) -> pure (Left f)
+              _ -> do
+                ended <- terminated c
+                now <- getMonotonicTime
+                if ended
+                  then pure (Right ())
+                  else if now >= end then pure (Left TimedOut) else threadDelay 5000 >> await
+      ended <- await
+      case ended of
         Left f -> pure (Left f)
-        Right bytes -> do
+        Right () -> do
+          -- The program has ended but is not reaped, so its group id is
+          -- still ours: whatever it left in its group is killed now, with
+          -- no grace, which also closes the pipes such members held.
+          signalChild c sigKILL
+          code <- reapIfDone c
+          awaitGroupGone c (stopKillWait times)
           now <- getMonotonicTime
-          done <- waitTerminated c (max 0 (end - now))
-          if not done
-            then pure (Left TimedOut)
-            else do
-              code <- reapIfDone c
-              now' <- getMonotonicTime
-              waited <- timeout (micros (max 0 (end - now'))) (takeMVar errVar)
-              err <- maybe (tryTakeMVar errVar) (pure . Just) waited
-              pure $ case code of
-                Just e -> Right (Captured e bytes (maybe "" id err))
-                Nothing -> Left TimedOut
+          out <- timeout (micros (max 0 (end - now))) (readMVar outVar)
+          now' <- getMonotonicTime
+          waited <- timeout (micros (max 0 (end - now'))) (readMVar errVar)
+          err <- maybe (tryReadMVar errVar) (pure . Just) waited
+          pure $ case (code, out) of
+            (Just e, Just (Right bytes)) -> Right (Captured e bytes (maybe "" id err))
+            (_, Just (Left f)) -> Left f
+            _ -> Left TimedOut
 
 realSession :: Registry -> StopTimes -> Spec -> Limits -> (Session -> IO a) -> IO (Either Failure a)
 realSession reg times sp lim body = do

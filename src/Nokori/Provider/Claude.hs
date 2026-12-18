@@ -32,11 +32,11 @@ module Nokori.Provider.Claude
   , securityProgram
   ) where
 
-import Data.IORef
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
-import Data.Char (toLower)
+import Data.Char (isAsciiLower, isAsciiUpper)
+import Data.List (mapAccumL)
 import Data.List (sort)
 import Data.Maybe (catMaybes, fromMaybe, isJust)
 import Data.Text (Text)
@@ -54,7 +54,7 @@ import Nokori.Config (ClaudeMode (..), modeKey)
 import Nokori.Coordinator (Job (..), sessionTtl)
 import Nokori.Fingerprint (fingerprint)
 import Nokori.Model
-import Nokori.Money (Money (..), fromMinor, parseCurrency, usd)
+import Nokori.Money (Currency, Money (..), fromMinor, parseCurrency)
 import Nokori.Provider.Json
 import Nokori.Seam.Files
 import Nokori.Seam.Http
@@ -71,7 +71,9 @@ data ClaudeEnv = ClaudeEnv
   { claudeConfigDir :: !FilePath
   , claudeIdentityFile :: !FilePath
   , claudeCredentialsFile :: !FilePath
-  , claudeKeychainService :: !Text
+  , claudeKeychainService :: !(Maybe Text)
+  -- ^ Nothing when a directory variable is set but empty: then no item is
+  -- read at all, never the default one
   , claudeOverrides :: ![String]
   }
   deriving stock (Eq, Show)
@@ -106,7 +108,7 @@ resolveClaudeEnv var = do
       { claudeConfigDir = configDir
       , claudeIdentityFile = identityDir </> ".claude.json"
       , claudeCredentialsFile = configDir </> ".credentials.json"
-      , claudeKeychainService = keychainService (var "CLAUDE_SECURESTORAGE_CONFIG_DIR") configured
+      , claudeKeychainService = keychainService (var "CLAUDE_SECURESTORAGE_CONFIG_DIR") (var "CLAUDE_CONFIG_DIR")
       , claudeOverrides = sort [v | v <- overrideVariables, isJust (nonEmpty v)]
       }
   where
@@ -116,17 +118,17 @@ resolveClaudeEnv var = do
 
 -- | The Keychain item Claude Code uses: @Claude Code-credentials@, with
 -- @-@ and the first 8 hexadecimal digits of the SHA-256 of the NFC form of
--- the directory when @CLAUDE_SECURESTORAGE_CONFIG_DIR@ is set and
--- non-empty, or else when @CLAUDE_CONFIG_DIR@ is set and non-empty. (Read
--- from Claude Code 2.1.334; a set but empty secure-storage directory means
--- no suffix.)
-keychainService :: Maybe String -> Maybe String -> Text
+-- the directory when @CLAUDE_SECURESTORAGE_CONFIG_DIR@ is set, or else when
+-- @CLAUDE_CONFIG_DIR@ is set. A variable that is set but empty names no
+-- item (Nothing): nokori then reads no item, never the default one.
+keychainService :: Maybe String -> Maybe String -> Maybe Text
 keychainService secureStorage configDir = case secureStorage of
-  Just "" -> base
-  Just dir -> base <> suffix dir
+  Just "" -> Nothing
+  Just dir -> Just (base <> suffix dir)
   Nothing -> case configDir of
-    Just dir | not (null dir) -> base <> suffix dir
-    _ -> base
+    Just "" -> Nothing
+    Just dir -> Just (base <> suffix dir)
+    Nothing -> Just base
   where
     base = "Claude Code-credentials"
     suffix dir = "-" <> T.take 8 (T.pack (show (hashWith SHA256 (TE.encodeUtf8 (normalize NFC (T.pack dir))))))
@@ -136,8 +138,8 @@ keychainService secureStorage configDir = case secureStorage of
 
 -- | The active login as Claude Code's identity file names it.
 data Identity = Identity
-  { identityAccount :: !Text
-  , identityOrganization :: !Text
+  { identityAccount :: !(Maybe Text)
+  , identityOrganization :: !(Maybe Text)
   , identityEmail :: !(Maybe Text)
   , identityOrgType :: !(Maybe Text)
   , identityPlanName :: !(Maybe Text)
@@ -145,20 +147,22 @@ data Identity = Identity
   }
   deriving stock (Eq)
 
--- | The identity file's @oauthAccount@; Nothing when it or either id is
--- missing.
-parseIdentity :: ByteString -> Maybe Identity
+-- | The identity file's @oauthAccount@: @Just Nothing@ when there is none
+-- (an absent login is a value), @Nothing@ when the file is not a JSON
+-- object or @oauthAccount@ is not an object. Empty strings count as
+-- missing fields.
+parseIdentity :: ByteString -> Maybe (Maybe Identity)
 parseIdentity bytes = do
   o <- parseObject bytes
-  a <- object "oauthAccount" o
-  let str k = field k a >>= text
-  account <- nonEmpty (str "accountUuid")
-  org <- nonEmpty (str "organizationUuid")
-  pure (Identity account org (str "emailAddress") (str "organizationType") (str "planDisplayName") (str "organizationRateLimitTier"))
-  where
-    nonEmpty = \case
-      Just t | not (T.null t) -> Just t
-      _ -> Nothing
+  case field "oauthAccount" o of
+    Nothing -> Just Nothing
+    Just A.Null -> Just Nothing
+    Just (A.Object a) ->
+      let str k = case field k a >>= text of
+            Just t | not (T.null t) -> Just t
+            _ -> Nothing
+      in Just (Just (Identity (str "accountUuid") (str "organizationUuid") (str "emailAddress") (str "organizationType") (str "planDisplayName") (str "organizationRateLimitTier")))
+    Just _ -> Nothing
 
 -- | What @claude auth status --json@ says.
 data AuthStatus = AuthStatus
@@ -256,12 +260,15 @@ normalizeUsage now ctx o =
     , snapMetrics = catMaybes [fiveHour] <> catMaybes [weekly] <> catMaybes [fable] <> others <> [spendMetric | contextServesSpend ctx]
     , snapPlan = contextPlan ctx
     , snapNotes = []
-    , snapIgnored = length unknownKinds + length unknownKeys
+    , snapIgnored = length unknownKinds + nonObjects + length unknownKeys
     }
   where
-    limits = case field "limits" o of
-      Just (A.Array xs) -> [x | A.Object x <- foldr (:) [] xs]
+    rawLimits = case field "limits" o of
+      Just (A.Array xs) -> foldr (:) [] xs
       _ -> []
+    limits = [x | A.Object x <- rawLimits]
+    -- entries that are not objects are of no recognized kind
+    nonObjects = length rawLimits - length limits
     kindOf l = field "kind" l >>= text
     recognized k = k `elem` map Just ["weekly_all", "weekly_scoped"]
     unknownKinds = [l | l <- limits, not (recognized (kindOf l))]
@@ -291,13 +298,25 @@ normalizeUsage now ctx o =
       case [l | l <- scoped, scopeKey' l == Just "fable"] of
         (l : _) -> reported ClaudeFableWeekly <$> limitWindow ("weekly (" <> labelOr "Fable" (displayName l) <> ")") l
         [] -> Nothing
+    -- scoped windows with a usable percentage, in list order; a slug that
+    -- an earlier entry already took gets _2, _3, ...
     fromLimits =
-      [ reported (ClaudeOtherWeekly slug) w
-      | l <- scoped
-      , scopeKey' l /= Just "fable"
-      , let slug = slugify (fromMaybe (fromMaybe "" (displayName l)) (scopeKey' l))
-      , Just w <- [limitWindow ("weekly (" <> labelOr slug (displayName l) <> ")") l]
-      ]
+      snd . mapAccumL unique [] $
+        [ (slugify (fromMaybe (fromMaybe "" (displayName l)) (scopeKey' l)), l)
+        | l <- scoped
+        , scopeKey' l /= Just "fable"
+        , isJust (field "percent" l >>= number)
+        ]
+    unique used (base, l) =
+      let slug = head' base [c | c <- base : [base <> "_" <> T.pack (show n) | n <- [2 :: Int ..]], c `notElem` used]
+      in ( slug : used
+         , case limitWindow ("weekly (" <> labelOr slug (displayName l) <> ")") l of
+             Just w -> reported (ClaudeOtherWeekly slug) w
+             Nothing -> (ClaudeOtherWeekly slug, Absent (Unknown UnknownNotReported))
+         )
+    head' d = \case
+      (x : _) -> x
+      [] -> d
     fromLegacy =
       [ reported (ClaudeOtherWeekly slug) w
       | (key, slug, name) <- [("seven_day_sonnet", "sonnet", "weekly (sonnet)"), ("seven_day_opus", "opus", "weekly (opus)"), ("seven_day_oauth_apps", "oauth_apps", "weekly (oauth apps)")]
@@ -310,14 +329,15 @@ normalizeUsage now ctx o =
         go seen ((m, st) : rest)
           | m `elem` seen = go seen rest
           | otherwise = (m, st) : go (m : seen) rest
-    fiveHour = case legacyWindow "five_hour" "5h" 300 of
-      Just w -> Just (reported ClaudeFiveHour w)
-      Nothing
-        | contextUltra ctx
-        , not (null limits)
-        , null unknownKinds ->
-            Just (ClaudeFiveHour, Absent (NotApplicable NaNoFiveHourLimit))
-        | otherwise -> Nothing
+    -- reported when usable; not applicable only when five_hour is null or
+    -- absent on an Ultra login whose listed limits are all recognized;
+    -- a present but unusable five_hour stays unknown
+    fiveHour
+      | isNull (field "five_hour" o) =
+          if contextUltra ctx && not (null rawLimits) && nonObjects == 0 && null unknownKinds
+            then Just (ClaudeFiveHour, Absent (NotApplicable NaNoFiveHourLimit))
+            else Nothing
+      | otherwise = reported ClaudeFiveHour <$> legacyWindow "five_hour" "5h" 300
     labelOr fallback = \case
       Just l | isLabel l -> l
       _ -> fallback
@@ -332,25 +352,34 @@ memberSpend :: UTCTime -> UsageContext -> Obj -> MetricState
 memberSpend now ctx o
   | Just sp <- object "spend" o = case field "enabled" sp >>= bool of
       Just False -> Absent (NotApplicable NaUsageCreditsDisabled)
-      _ -> case object "used" sp >>= minorMoney 2 of
-        Nothing -> Absent (Unknown UnknownNotReported)
-        Just amount -> Reported (ValueSpend (spend amount (limitOf (field "limit" sp >>= asObj >>= minorMoney 2))))
+      _ ->
+        let limit = case field "limit" sp of
+              v | isNull v -> Just LimitUnknown
+              Just (A.Object l) -> (`LimitEnforced` OriginLogin) <$> minorMoney l
+              _ -> Nothing
+        in case (object "used" sp >>= minorMoney, limit) of
+             (Just amount, Just lim) | sameCurrency amount lim -> Reported (ValueSpend (spend amount lim))
+             _ -> Absent (Unknown UnknownNotReported)
   | Just ex <- object "extra_usage" o = case field "is_enabled" ex >>= bool of
       Just False -> Absent (NotApplicable NaUsageCreditsDisabled)
       Just True ->
-        let ex' = fromMaybe 2 (field "decimal_places" ex >>= integer)
-            currency = fromMaybe usd (field "currency" ex >>= text >>= parseCurrency)
-            money key = field key ex >>= number >>= \m -> (`Money` currency) <$> fromMinor m ex'
-        in case money "used_credits" of
-             Nothing -> Absent (Unknown UnknownNotReported)
-             Just amount -> Reported (ValueSpend (spend amount (limitOf (money "monthly_limit"))))
+        let money key = do
+              places <- field "decimal_places" ex >>= integer
+              currency <- field "currency" ex >>= text >>= providerCurrency
+              minor <- field key ex >>= number
+              (`Money` currency) <$> fromMinor minor places
+            limit = case field "monthly_limit" ex of
+              v | isNull v -> Just LimitUnknown
+              _ -> (`LimitEnforced` OriginLogin) <$> money "monthly_limit"
+        in case (money "used_credits", limit) of
+             (Just amount, Just lim) -> Reported (ValueSpend (spend amount lim))
+             _ -> Absent (Unknown UnknownNotReported)
       Nothing -> Absent (Unknown UnknownNotReported)
   | otherwise = Absent (Unknown UnknownNotReported)
   where
-    asObj = \case
-      A.Object x -> Just x
-      _ -> Nothing
-    limitOf = maybe LimitUnknown (`LimitEnforced` OriginLogin)
+    sameCurrency amount = \case
+      LimitEnforced m _ -> moneyCurrency m == moneyCurrency amount
+      _ -> True
     spend amount lim =
       Spend
         { spendAmount = amount
@@ -364,14 +393,22 @@ memberSpend now ctx o
         , spendNotes = []
         }
 
--- | @{amount_minor, currency, exponent}@ as money.
-minorMoney :: Integer -> Obj -> Maybe Money
-minorMoney defaultExponent m = do
+-- | @{amount_minor, currency, exponent}@ as money. Every part is
+-- required: a missing or unreadable currency or exponent is no money at
+-- all, never dollars.
+minorMoney :: Obj -> Maybe Money
+minorMoney m = do
   minor <- field "amount_minor" m >>= number
-  let e = fromMaybe defaultExponent (field "exponent" m >>= integer)
-      currency = fromMaybe usd (field "currency" m >>= text >>= parseCurrency)
+  e <- field "exponent" m >>= integer
+  currency <- field "currency" m >>= text >>= providerCurrency
   amount <- fromMinor minor e
   pure (Money amount currency)
+
+-- | A currency code from a provider: three ASCII letters in either case.
+providerCurrency :: Text -> Maybe Currency
+providerCurrency t
+  | T.length t == 3 && T.all (\ch -> isAsciiUpper ch || isAsciiLower ch) t = parseCurrency (T.toUpper t)
+  | otherwise = Nothing
 
 -- ---------------------------------------------------------------------------
 -- The session job
@@ -414,81 +451,127 @@ usageRequest token =
     , ("accept", "application/json")
     ]
 
--- | The session source as a job. Its identity is computed without
--- starting a vendor tool: the identity file, the override names, the mode
--- and the credential's state (on macOS the Keychain item's modification
--- date, read with one @security@ call without @-w@; elsewhere a stat of
--- the credentials file).
+-- | The session source as a job.
+--
+-- Its cache identity is computed every run without starting a vendor
+-- tool: the identity file's account, the override names, the mode and the
+-- credential's state (on macOS the Keychain item's modification date, read
+-- with one @security@ call without @-w@; elsewhere a stat of the
+-- credentials file). An absent account or credential is a value of it;
+-- only state that exists but cannot be read leaves the source uncached.
+--
+-- On a miss, outside mode "subscription", @claude auth status --json@
+-- decides: not logged in is auth_error, another method not applicable;
+-- for a claude.ai login the local account must have both ids and agree
+-- with it on organization and email, the credential must be readable and
+-- current, and its subscription type must equal auth status's; any field
+-- a comparison needs that is missing means identity_unknown, and no
+-- request is made. In mode "subscription" there is no auth status, and an
+-- absent account or credential is auth_error.
 sessionJob :: ClaudeSeams -> ClaudeEnv -> ClaudeMode -> Bool -> IO Job
-sessionJob seams env mode servesSpend = do
-  stateFailed <- newIORef False
+sessionJob seams env mode servesSpend =
   pure
     Job
       { jobSource = SourceClaudeSession
       , jobTtl = sessionTtl
-      , jobIdentity = identity stateFailed
-      , jobFetch = fetch stateFailed
+      , jobIdentity = identity
+      , jobFetch = fetch
       }
   where
     service = claudeKeychainService env
     files = seamFiles seams
     procs = seamProcesses seams
+    removeEnv = seamRemoveEnv seams
+    unknownIdentity = Failed FailUnavailable ReasonIdentityUnknown
+    notLoggedIn = Failed FailAuth ReasonNotLoggedIn
+    credentialUnavailable = Failed FailUnavailable ReasonCredentialUnavailable
+    -- Step 1, every run, no vendor tool: the identity file. Nothing when it
+    -- exists but cannot be read or parsed; Just Nothing when it or its
+    -- oauthAccount is absent.
     readIdentity = do
       r <- readFileBounded files (claudeIdentityFile env) maxIdentityBytes
       pure $ case r of
+        FileMissing -> Just Nothing
         FileContent b -> parseIdentity b
         _ -> Nothing
+    -- The credential's state for the fingerprint: the Keychain item's
+    -- modification date ("no item" is a value) or the credentials file's
+    -- stat ("none" is a value). Nothing when it cannot be read.
     credentialState
-      | seamDarwin seams = do
-          r <- capture procs (Spec securityProgram ["find-generic-password", "-s", T.unpack service] (seamRemoveEnv seams)) keychainLimits
-          pure $ case r of
-            Right (Captured ExitSuccess out _) -> case filter ("\"mdat\"" `BS.isInfixOf`) (BC.lines out) of
-              (l : _) -> Just l
-              [] -> Nothing
-            _ -> Nothing
+      | seamDarwin seams = case service of
+          Nothing -> pure Nothing
+          Just svc -> do
+            r <- capture procs (Spec securityProgram ["find-generic-password", "-s", T.unpack svc] removeEnv) keychainLimits
+            pure $ case r of
+              Right (Captured ExitSuccess out _) -> case filter ("\"mdat\"" `BS.isInfixOf`) (BC.lines out) of
+                (l : _) -> Just l
+                [] -> Nothing
+              Right (Captured (ExitFailure 44) _ _) -> Just "no item"
+              _ -> Nothing
       | otherwise = do
           st <- statFile files (claudeCredentialsFile env)
-          pure . Just . BC.pack $ maybe "none" (\s -> show (stampDevice s, stampInode s, stampSize s, stampMtimeNs s)) st
-    identity stateFailed = do
+          pure . Just . BC.pack $ maybe "none" (\x -> show (stampDevice x, stampInode x, stampSize x, stampMtimeNs x)) st
+    -- The fingerprint, or Nothing (not cached) when local state cannot be
+    -- read; never a verdict.
+    identity = do
       ident <- readIdentity
       case ident of
         Nothing -> pure Nothing
-        Just i -> do
+        Just account -> do
           st <- credentialState
-          writeIORef stateFailed (maybe True (const False) st)
           pure $ do
-            s <- st
+            s' <- st
             Just . fingerprint $
-              [ "claude-session-1"
+              [ "claude-session-2"
               , BC.pack (claudeConfigDir env)
-              , TE.encodeUtf8 (if seamDarwin seams then service else T.pack (claudeCredentialsFile env))
-              , TE.encodeUtf8 (identityAccount i)
-              , TE.encodeUtf8 (identityOrganization i)
-              , maybe "-" TE.encodeUtf8 (identityOrgType i)
-              , maybe "-" TE.encodeUtf8 (identityPlanName i)
-              , maybe "-" TE.encodeUtf8 (identityRateTier i)
-              , BC.pack (unwords (claudeOverrides env))
-              , TE.encodeUtf8 (modeKey mode)
-              , s
+              , TE.encodeUtf8 (if seamDarwin seams then fromMaybe "-" service else T.pack (claudeCredentialsFile env))
               ]
-    fetch stateFailed = do
+                <> accountParts account
+                <> [ BC.pack (unwords (claudeOverrides env))
+                   , TE.encodeUtf8 (modeKey mode)
+                   , s'
+                   ]
+    accountParts = \case
+      Nothing -> ["no oauthAccount"]
+      Just i -> "oauthAccount" : map (maybe "-" TE.encodeUtf8) [identityAccount i, identityOrganization i, identityOrgType i, identityPlanName i, identityRateTier i]
+    hasIds i = isJust (identityAccount i) && isJust (identityOrganization i)
+    fetch = do
       ident <- readIdentity
-      failedState <- readIORef stateFailed
-      case ident of
-        Nothing -> pure (Failed FailUnavailable ReasonIdentityUnknown)
-        Just i
-          | seamDarwin seams && failedState -> pure (Failed FailUnavailable ReasonCredentialUnavailable)
-          | otherwise -> do
-              verdict <- if mode == ModeSubscription then pure (Right Nothing) else authVerdict i
-              case verdict of
-                Left outcome -> pure outcome
-                Right auth -> do
-                  cred <- readCredential
-                  case cred of
-                    Left outcome -> pure outcome
-                    Right c -> withCredential i auth c
-    authVerdict i = do
-      r <- capture procs (Spec "claude" ["auth", "status", "--json"] (seamRemoveEnv seams)) authStatusLimits
+      case mode of
+        -- no auth status: the stored subscription login itself
+        ModeSubscription -> case ident of
+          Nothing -> pure unknownIdentity
+          Just Nothing -> pure notLoggedIn
+          Just (Just i)
+            | not (hasIds i) -> pure unknownIdentity
+            | otherwise -> do
+                cred <- readCredential
+                case cred of
+                  CredAbsent -> pure notLoggedIn
+                  CredUnreadable -> pure credentialUnavailable
+                  CredOk c -> withCredential i Nothing c
+        _ -> do
+          -- Step 2: the login method, on a miss
+          verdict <- authVerdict
+          case verdict of
+            Left outcome -> pure outcome
+            -- Step 3: a claude.ai login; the local identity must be
+            -- established and agree with what auth status says
+            Right auth -> case ident of
+              Just (Just i)
+                | hasIds i, agrees i auth -> do
+                    cred <- readCredential
+                    case cred of
+                      CredOk c -> withCredential i (Just auth) c
+                      _ -> pure credentialUnavailable
+              _ -> pure unknownIdentity
+    -- every compared field must be present on both sides
+    agrees i a = same (identityOrganization i) (authOrgId a) && same (identityEmail i) (authEmail a)
+    same a b = case (a, b) of
+      (Just x, Just y) -> x == y
+      _ -> False
+    authVerdict = do
+      r <- capture procs (Spec "claude" ["auth", "status", "--json"] removeEnv) authStatusLimits
       pure $ case r of
         Left ProgramNotFound -> Left (Failed FailUnavailable ReasonNotInstalled)
         Left SpawnRefused -> Left (Failed FailError ReasonStartFailed)
@@ -498,32 +581,39 @@ sessionJob seams env mode servesSpend = do
         Right (Captured _ out _) -> case parseAuthStatus out of
           Nothing -> Left (Failed FailError ReasonProtocolError)
           Just a
-            | not (authLoggedIn a) -> Left (Failed FailAuth ReasonNotLoggedIn)
+            | not (authLoggedIn a) -> Left notLoggedIn
             | authMethod a /= Just "claude.ai" -> Left (Inapplicable NaNotSubscriptionLogin)
-            | authOrgId a /= Just (identityOrganization i) -> Left (Failed FailUnavailable ReasonIdentityUnknown)
-            | isJust (authEmail a) && authEmail a /= identityEmail i -> Left (Failed FailUnavailable ReasonIdentityUnknown)
-            | otherwise -> Right (Just a)
+            | otherwise -> Right a
     readCredential
-      | seamDarwin seams = do
-          r <- capture procs (Spec securityProgram ["find-generic-password", "-s", T.unpack service, "-w"] (seamRemoveEnv seams)) keychainLimits
-          pure $ case r of
-            Right (Captured ExitSuccess out _) -> maybe (Left (Failed FailAuth ReasonNotLoggedIn)) Right (parseCredential out)
-            Right (Captured (ExitFailure 44) _ _) -> Left (Failed FailAuth ReasonNotLoggedIn)
-            _ -> Left (Failed FailUnavailable ReasonCredentialUnavailable)
+      | seamDarwin seams = case service of
+          Nothing -> pure CredUnreadable
+          Just svc -> do
+            r <- capture procs (Spec securityProgram ["find-generic-password", "-s", T.unpack svc, "-w"] removeEnv) keychainLimits
+            pure $ case r of
+              Right (Captured ExitSuccess out _) -> maybe CredUnreadable CredOk (parseCredential out)
+              Right (Captured (ExitFailure 44) _ _) -> CredAbsent
+              _ -> CredUnreadable
       | otherwise = do
           r <- readFileBounded files (claudeCredentialsFile env) 1048576
           pure $ case r of
-            FileMissing -> Left (Failed FailAuth ReasonNotLoggedIn)
-            FileContent b -> maybe (Left (Failed FailAuth ReasonNotLoggedIn)) Right (parseCredential b)
-            _ -> Left (Failed FailUnavailable ReasonCredentialUnavailable)
+            FileMissing -> CredAbsent
+            FileContent b -> maybe CredUnreadable CredOk (parseCredential b)
+            _ -> CredUnreadable
     withCredential i auth c = do
       now <- seamClock seams
-      let tierMismatch = mismatch (credentialTier c) (identityRateTier i)
-          subscriptionMismatch = mismatch (credentialSubscription c) (authSubscription =<< auth)
+      let subscriptionAgrees = case auth of
+            Nothing -> True
+            Just a -> case (credentialSubscription c, authSubscription a) of
+              (Just x, Just y) -> T.toLower x == T.toLower y
+              _ -> False
+          -- the plan-level check: compared when both sides name a tier
+          tierMismatch = case (credentialTier c, identityRateTier i) of
+            (Just x, Just y) -> T.toLower x /= T.toLower y
+            _ -> False
       case credentialExpiresAt c of
         Just e | e <= now -> pure (Failed FailAuth ReasonCredentialExpired)
         _
-          | tierMismatch || subscriptionMismatch -> pure (Failed FailUnavailable ReasonIdentityUnknown)
+          | not subscriptionAgrees || tierMismatch -> pure unknownIdentity
           | otherwise -> do
               http <- seamHttp seams
               r <- httpGet http (usageRequest (credentialToken c))
@@ -542,6 +632,7 @@ sessionJob seams env mode servesSpend = do
                   | status == 429 -> Failed FailUnavailable ReasonRateLimited
                   | status >= 500 && status <= 599 -> Failed FailUnavailable (ReasonServerError status)
                   | otherwise -> Failed FailError (ReasonHttpStatus status)
-    mismatch a b = case (a, b) of
-      (Just x, Just y) -> map toLower (T.unpack x) /= map toLower (T.unpack y)
-      _ -> False
+
+-- | A credential read: absent (no item, no file), present but unusable,
+-- or the credential.
+data CredRead = CredAbsent | CredUnreadable | CredOk Credential

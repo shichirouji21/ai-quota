@@ -22,8 +22,9 @@ import System.Environment (getArgs, getEnvironment, getExecutablePath, getProgNa
 import System.Exit (ExitCode (..), exitWith)
 import System.FilePath ((</>))
 import System.IO (BufferMode (..), hFlush, hSetBinaryMode, hSetBuffering, stderr, stdin, stdout)
-import System.Posix.IO (LockRequest (WriteLock), OpenFileFlags (..), OpenMode (ReadWrite), defaultFileFlags, openFd, setLock)
-import System.Posix.Signals (Handler (Ignore), installHandler, sigTERM)
+import System.Posix.IO (LockRequest (WriteLock), OpenFileFlags (..), OpenMode (ReadWrite), closeFd, defaultFileFlags, getLock, openFd, setLock)
+import System.Posix.Process (executeFile)
+import System.Posix.Signals (Handler (Ignore), installHandler, sigCHLD, sigTERM)
 import System.IO (SeekMode (AbsoluteSeek))
 import System.Process (CreateProcess (..), StdStream (..), createProcess, proc)
 
@@ -43,7 +44,7 @@ stubNames = ["stub", "codex", "gh", "claude", "security"]
 -- | @stub-<behavior>@ names select the behavior themselves; parameters
 -- come as arguments.
 byName :: [(String, String)]
-byName = [("stub-" <> b, b) | b <- ["print", "big", "env", "sleep", "ignore-term", "grandchild", "echo-lines", "hold"]]
+byName = [("stub-" <> b, b) | b <- ["print", "big", "env", "sleep", "ignore-term", "grandchild", "echo-lines", "hold", "detach", "detach-stderr", "exec-ignoring-sigchld"]]
 
 -- | Links to the test executable under every stub name, in the directory.
 installStubs :: FilePath -> IO ()
@@ -66,6 +67,14 @@ sleepForever :: IO ()
 sleepForever = forever (threadDelay 1000000)
 
 -- | Take a write lock on the file and keep it for the life of the process.
+-- | Whether another process holds a write lock on the file.
+lockTaken :: FilePath -> IO Bool
+lockTaken path = do
+  fd <- openFd path ReadWrite defaultFileFlags {creat = Just 0o600}
+  r <- getLock fd (WriteLock, AbsoluteSeek, 0, 0)
+  closeFd fd
+  pure (maybe False (const True) r)
+
 holdLock :: FilePath -> IO ()
 holdLock "" = pure ()
 holdLock path = do
@@ -77,6 +86,12 @@ runStub chosen = do
   mapM_ (`hSetBinaryMode` True) [stdin, stdout, stderr]
   hSetBuffering stdout NoBuffering
   name <- getProgName
+  args0 <- getArgs
+  -- every start is recorded first, whatever the arguments
+  lookupEnv "NOKORI_STUB_STARTS" >>= mapM_ (\f -> BS.appendFile f (BC.pack (unwords (name : args0)) <> "\n"))
+  lookupEnv "NOKORI_STUB_ENVLOG" >>= mapM_ (\f -> do
+    vars <- getEnvironment
+    BS.appendFile f (BC.pack (unwords (name <> ":" : sort (map fst vars))) <> "\n"))
   vendor <- case name of
     "codex" -> fmap ("codex-" <>) <$> lookupEnv "NOKORI_STUB_CODEX"
     "gh" -> fmap ("gh-" <>) <$> lookupEnv "NOKORI_STUB_GH"
@@ -111,6 +126,26 @@ runStub chosen = do
       _ <- installHandler sigTERM Ignore Nothing
       holdLock (arg 0)
       sleepForever
+    -- start a member of its group that ignores SIGTERM, holds the lock
+    -- named by the first argument and has no stdin, stdout or stderr (or,
+    -- for detach-stderr, only stderr); once it holds the lock, print
+    -- "done" and end normally
+    b | b == "detach" || b == "detach-stderr" -> do
+      self <- getExecutablePath
+      envs <- getEnvironment
+      let envs' = ("NOKORI_STUB_FORCE", "1") : ("NOKORI_STUB", "hold") : filter ((`notElem` ["NOKORI_STUB", "NOKORI_STUB_FORCE", "NOKORI_STUB_STARTS"]) . fst) envs
+          errStream = if b == "detach-stderr" then Inherit else NoStream
+      _ <- createProcess (proc self [arg 0]) {env = Just envs', std_in = NoStream, std_out = NoStream, std_err = errStream}
+      let waitLock n = do
+            held <- lockTaken (arg 0)
+            if held || n <= (0 :: Int) then pure () else threadDelay 10000 >> waitLock (n - 1)
+      waitLock 500
+      BS.hPut stdout "done"
+    -- ignore SIGCHLD, then become the program named by the first argument
+    -- with the remaining arguments (the disposition survives exec)
+    "exec-ignoring-sigchld" -> do
+      _ <- installHandler sigCHLD Ignore Nothing
+      executeFile (arg 0) False (drop 1 args) Nothing
     -- start a grandchild that inherits stdout and ignores SIGTERM, then
     -- end: only killing the whole group closes stdout
     "grandchild" -> do

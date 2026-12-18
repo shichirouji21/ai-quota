@@ -104,9 +104,15 @@ tests =
           held <- waitUntil 5 (lockHeld lock)
           assertBool "the grandchild took its lock (control)" held
           r <- takeMVar done
-          r @?= Left TimedOut
-          free <- waitUntil 0.5 (not <$> lockHeld lock)
-          assertBool "the grandchild is gone" free
+          -- the program itself ended normally after 0.2 s: its output
+          -- counts, and the grandchild is killed with its group at once
+          fmap (\c -> (capturedExit c, capturedStdout c)) r @?= Right (ExitSuccess, "ready\n")
+          free <- not <$> lockHeld lock
+          assertBool "the grandchild is gone when the capture returns" free
+    , testCase "a finished program's group member without pipes is killed; the capture returns at once" $ withStubs $ \d p ->
+        stragglerCase d p "stub-detach"
+    , testCase "a finished program's group member holding only stderr is killed; the capture returns at once" $ withStubs $ \d p ->
+        stragglerCase d p "stub-detach-stderr"
     , testCase "variables named for removal are not passed to the child" $ withStubs $ \d p ->
         withSystemTempDirectory "env" $ \tmp -> do
           let out = tmp </> "env"
@@ -178,4 +184,18 @@ tests =
           assertBool "the stub is gone" free
           assertBool ("stopAll took " <> show elapsed) (elapsed < 0.3 + 0.3 + 0.3)
     ]
+
+-- | A program that leaves a SIGTERM-ignoring member in its group and ends
+-- normally: the capture answers well within its limit, and the member is
+-- gone when it returns.
+stragglerCase :: FilePath -> Processes -> String -> IO ()
+stragglerCase d p stub = withSystemTempDirectory "lock" $ \tmp -> do
+  let lock = tmp </> "lock"
+  (r, elapsed) <- timed (capture p (Spec (d </> stub) [lock] []) (limits 10))
+  fmap (\c -> (capturedExit c, capturedStdout c)) r @?= Right (ExitSuccess, "done")
+  taken <- doesFileExist lock
+  assertBool "the group member took its lock (control)" taken
+  free <- not <$> lockHeld lock
+  assertBool "the group member is gone when the capture returns" free
+  assertBool ("returned after " <> show elapsed <> " s") (elapsed < 2)
 

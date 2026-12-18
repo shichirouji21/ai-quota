@@ -57,7 +57,8 @@ zone set to UTC.
   becomes `_`, runs of `_` collapse, leading and trailing `_` are dropped,
   the result is cut to 32 characters, and an empty result becomes
   `unnamed`; when two names give the same slug, the later ones get `_2`,
-  `_3`, ... in key order. A slug that equals a fixed status-line label of
+  `_3`, ... in the provider's order (Copilot: key order; Claude: the order
+  of its list of limits). A slug that equals a fixed status-line label of
   the same provider is prefixed with `other_` in the status line. A
   derived Copilot quota's `name` (JSON, human and compact output) is its
   slug, for example `code_review`; a derived Claude window is named
@@ -509,7 +510,7 @@ These appear as `reason.code` of a failed provider, as the `reason` of an
 | `not_logged_in` | not logged in with the vendor's tool |
 | `auth_rejected` | the vendor rejected the stored login (for example HTTP 401 or 403) |
 | `credential_expired` | the stored Claude Code login has expired; open Claude Code to renew it (nokori never refreshes it) |
-| `credential_unavailable` | the stored login could not be read (for example a locked or refused macOS Keychain) |
+| `credential_unavailable` | the stored login could not be read (for example a locked or refused macOS Keychain, or `CLAUDE_CONFIG_DIR` or `CLAUDE_SECURESTORAGE_CONFIG_DIR` set but empty, so that no Keychain item can be named) |
 | `identity_unknown` | cannot determine the active Claude Code identity |
 | `timeout` | no answer before the deadline |
 | `protocol_error` | unexpected answer from the vendor (malformed, oversized line, early exit, unexpected shape) |

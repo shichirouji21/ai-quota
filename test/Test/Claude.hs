@@ -51,22 +51,22 @@ tests =
 
 locationTests :: [TestTree]
 locationTests =
-  [ testCase "the default Keychain item" $ keychainService Nothing Nothing @?= "Claude Code-credentials"
+  [ testCase "the default Keychain item" $ keychainService Nothing Nothing @?= Just "Claude Code-credentials"
   , testCase "CLAUDE_CONFIG_DIR adds the hash of the directory" $
-      keychainService Nothing (Just "/tmp/claude-a") @?= "Claude Code-credentials-f6bf8f9d"
+      keychainService Nothing (Just "/tmp/claude-a") @?= Just "Claude Code-credentials-f6bf8f9d"
   , testCase "the directory is hashed in NFC form" $
-      keychainService Nothing (Just "/Users/re\x0301\&sume\x0301\&/.claude") @?= "Claude Code-credentials-0c6649b6"
+      keychainService Nothing (Just "/Users/re\x0301\&sume\x0301\&/.claude") @?= Just "Claude Code-credentials-0c6649b6"
   , testCase "a set secure-storage directory wins" $
-      keychainService (Just "/x") (Just "/tmp/claude-a") @?= "Claude Code-credentials-b3d1db31"
-  , testCase "an empty secure-storage directory means no suffix" $
-      keychainService (Just "") (Just "/tmp/claude-a") @?= "Claude Code-credentials"
-  , testCase "an empty CLAUDE_CONFIG_DIR means no suffix" $ keychainService Nothing (Just "") @?= "Claude Code-credentials"
+      keychainService (Just "/x") (Just "/tmp/claude-a") @?= Just "Claude Code-credentials-b3d1db31"
+  , testCase "a set but empty secure-storage directory: no item can be named, never the default" $
+      keychainService (Just "") (Just "/tmp/claude-a") @?= Nothing
+  , testCase "a set but empty CLAUDE_CONFIG_DIR: no item can be named, never the default" $ keychainService Nothing (Just "") @?= Nothing
   , testCase "default locations" $
       resolveClaudeEnv (env [("HOME", "/h")])
-        @?= Just (ClaudeEnv "/h/.claude" "/h/.claude.json" "/h/.claude/.credentials.json" "Claude Code-credentials" [])
+        @?= Just (ClaudeEnv "/h/.claude" "/h/.claude.json" "/h/.claude/.credentials.json" (Just "Claude Code-credentials") [])
   , testCase "CLAUDE_CONFIG_DIR moves all three" $
       resolveClaudeEnv (env [("HOME", "/h"), ("CLAUDE_CONFIG_DIR", "/tmp/claude-a")])
-        @?= Just (ClaudeEnv "/tmp/claude-a" "/tmp/claude-a/.claude.json" "/tmp/claude-a/.credentials.json" "Claude Code-credentials-f6bf8f9d" ["CLAUDE_CONFIG_DIR"])
+        @?= Just (ClaudeEnv "/tmp/claude-a" "/tmp/claude-a/.claude.json" "/tmp/claude-a/.credentials.json" (Just "Claude Code-credentials-f6bf8f9d") ["CLAUDE_CONFIG_DIR"])
   , testCase "override names, sorted; empty values do not count" $
       fmap claudeOverrides (resolveClaudeEnv (env [("HOME", "/h"), ("CLAUDE_CODE_OAUTH_TOKEN", "x"), ("ANTHROPIC_API_KEY", "y"), ("ANTHROPIC_AUTH_TOKEN", "")]))
         @?= Just ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]
@@ -94,12 +94,13 @@ parsingTests :: [TestTree]
 parsingTests =
   [ testCase "identity" $ do
       let i = parseIdentity identityJson
-      fmap (\x -> (identityAccount x, identityOrganization x, identityPlanName x)) i @?= Just ("CANARY-ACCOUNT-1", "CANARY-ORG-1", Just "Ultra")
-  , testCase "identity without ids is Nothing" $ do
-      isNothing (parseIdentity "{\"oauthAccount\":{\"accountUuid\":\"a\"}}") @?= True
-      isNothing (parseIdentity "{\"oauthAccount\":{\"accountUuid\":\"\",\"organizationUuid\":\"o\"}}") @?= True
-      isNothing (parseIdentity "{}") @?= True
-      isNothing (parseIdentity "not json") @?= True
+      fmap (fmap (\x -> (identityAccount x, identityOrganization x, identityPlanName x))) i @?= Just (Just (Just "CANARY-ACCOUNT-1", Just "CANARY-ORG-1", Just "Ultra"))
+  , testCase "no oauthAccount is an absent login, not a parse failure" $
+      map (fmap isJust . parseIdentity) ["{}", "{\"oauthAccount\":null}", "{\"numStartups\":1}"] @?= replicate 3 (Just False)
+  , testCase "missing or empty ids are kept as absent" $
+      fmap (fmap (\x -> (identityAccount x, identityOrganization x))) (parseIdentity "{\"oauthAccount\":{\"accountUuid\":\"\",\"organizationUuid\":\"o\"}}") @?= Just (Just (Nothing, Just "o"))
+  , testCase "state that does not parse is Nothing" $
+      map (isNothing . parseIdentity) ["not json", "[1]", "{\"oauthAccount\":5}", "{\"oauthAccount\":\"x\"}"] @?= replicate 4 True
   , testCase "auth status" $
       fmap (\a -> (authLoggedIn a, authMethod a, authSubscription a)) (parseAuthStatus authJson) @?= Just (True, Just "claude.ai", Just "max")
   , testCase "credential" $ do
@@ -205,6 +206,54 @@ normalizationTests =
   , testCase "a display name outside the grammar is replaced" $ do
       s <- norm individual "{\"limits\":[{\"kind\":\"weekly_scoped\",\"scope_key\":\"x\",\"percent\":1,\"scope\":{\"model\":{\"display_name\":\"<b>CANARY</b>\"}}}]}"
       [nameOf st | (_, st) <- snapMetrics s, isWindow st] @?= ["weekly (x)"]
+  , testCase "a five_hour that is present but unusable stays unknown, even on Ultra" $
+      forM_ ["{\"utilization\":null}", "\"x\"", "{}", "7"] $ \v -> do
+        st <- norm ultra ("{\"five_hour\":" <> v <> ",\"limits\":[{\"kind\":\"weekly_all\",\"percent\":1}]}")
+        lookup ClaudeFiveHour (snapMetrics st) @?= Nothing
+  , testCase "null or absent five_hour with every limit recognized: not applicable (control)" $
+      forM_ ["\"five_hour\":null,", ""] $ \v -> do
+        st <- norm ultra ("{" <> v <> "\"limits\":[{\"kind\":\"weekly_all\",\"percent\":1}]}")
+        lookup ClaudeFiveHour (snapMetrics st) @?= Just (Absent (NotApplicable NaNoFiveHourLimit))
+  , testCase "an entry of limits[] that is not an object: five-hour unknown, the entry counted" $ do
+      st <- norm ultra "{\"five_hour\":null,\"limits\":[{\"kind\":\"weekly_all\",\"percent\":1},5]}"
+      (lookup ClaudeFiveHour (snapMetrics st), snapIgnored st) @?= (Nothing, 1)
+  , testCase "two scoped windows whose slugs collide: the later one gets _2, none is dropped" $ do
+      st <- norm individual "{\"limits\":[{\"kind\":\"weekly_scoped\",\"scope_key\":\"x y\",\"percent\":1},{\"kind\":\"weekly_scoped\",\"scope_key\":\"x_y\",\"percent\":2},{\"kind\":\"weekly_scoped\",\"scope_key\":\"x-y\",\"percent\":3}],\"seven_day_sonnet\":{\"utilization\":9}}"
+      [(m, pctOf v) | (m, v) <- snapMetrics st, m /= ClaudeSpend]
+        @?= [(ClaudeOtherWeekly "x_y", 1), (ClaudeOtherWeekly "x_y_2", 2), (ClaudeOtherWeekly "x_y_3", 3), (ClaudeOtherWeekly "sonnet", 9)]
+  , testCase "money needs its currency and exponent: missing or malformed makes the spend unknown" $
+      forM_
+        [ "{\"amount_minor\":4128,\"exponent\":2}"
+        , "{\"amount_minor\":4128,\"currency\":\"US\",\"exponent\":2}"
+        , "{\"amount_minor\":4128,\"currency\":\"U$D\",\"exponent\":2}"
+        , "{\"amount_minor\":4128,\"currency\":7,\"exponent\":2}"
+        , "{\"amount_minor\":4128,\"currency\":\"USD\"}"
+        , "{\"amount_minor\":4128,\"currency\":\"USD\",\"exponent\":\"2\"}"
+        ]
+        $ \used -> do
+          st <- norm individual ("{\"spend\":{\"enabled\":true,\"used\":" <> used <> "}}")
+          lookup ClaudeSpend (snapMetrics st) @?= Just (Absent (Unknown UnknownNotReported))
+  , testCase "a currency code in another case is that currency" $ do
+      st <- norm individual "{\"spend\":{\"enabled\":true,\"used\":{\"amount_minor\":4128,\"currency\":\"usd\",\"exponent\":2},\"limit\":{\"amount_minor\":10000,\"currency\":\"Usd\",\"exponent\":2}}}"
+      fmap spendOf (lookup ClaudeSpend (snapMetrics st)) @?= Just (Just (Money 41.28 usd, LimitEnforced (Money 100 usd) OriginLogin, ScopePersonal))
+  , testCase "a limit that is unreadable or in another currency makes the spend unknown" $
+      forM_
+        [ "{\"amount_minor\":10000,\"currency\":\"EUR\",\"exponent\":2}"
+        , "{\"amount_minor\":10000}"
+        , "\"lots\""
+        ]
+        $ \lim -> do
+          st <- norm individual ("{\"spend\":{\"enabled\":true,\"used\":{\"amount_minor\":4128,\"currency\":\"USD\",\"exponent\":2},\"limit\":" <> lim <> "}}")
+          lookup ClaudeSpend (snapMetrics st) @?= Just (Absent (Unknown UnknownNotReported))
+  , testCase "extra_usage without its currency or decimal places: unknown, never dollars" $
+      forM_
+        [ "{\"is_enabled\":true,\"used_credits\":1234,\"monthly_limit\":50000,\"decimal_places\":2}"
+        , "{\"is_enabled\":true,\"used_credits\":1234,\"monthly_limit\":50000,\"currency\":\"USD\"}"
+        , "{\"is_enabled\":true,\"used_credits\":1234,\"monthly_limit\":\"x\",\"currency\":\"USD\",\"decimal_places\":2}"
+        ]
+        $ \ex -> do
+          st <- norm individual ("{\"extra_usage\":" <> ex <> "}")
+          lookup ClaudeSpend (snapMetrics st) @?= Just (Absent (Unknown UnknownNotReported))
   , testCase "Fable is never added to the weekly allowance" $ do
       s <- fixture "oauth_usage_ultra.json" >>= norm ultra
       [pctOf st | (ClaudeWeekly, st) <- snapMetrics s] @?= [54]
@@ -236,6 +285,11 @@ data Fake = Fake
   , fakeFiles :: IORef [(FilePath, ByteString)]
   , fakeStamps :: IORef [(FilePath, Stamp)]
   , fakeEntries :: IORef [(SourceId, Entry)]
+  , fakeMdatFails :: IORef Bool
+  -- ^ the Keychain metadata read fails (not "no item")
+  , fakeSecretFails :: IORef Bool
+  -- ^ the Keychain secret read fails (not "no item")
+  , fakeUnreadable :: IORef [FilePath]
   }
 
 newFake :: IO Fake
@@ -250,6 +304,9 @@ newFake = do
     <*> newIORef (Right (Response 200 usage))
     <*> newIORef [("/h/.claude.json", identityJson), ("/h/.claude/.credentials.json", credentialJson)]
     <*> newIORef [("/h/.claude/.credentials.json", Stamp 1 2 3 4)]
+    <*> newIORef []
+    <*> newIORef False
+    <*> newIORef False
     <*> newIORef []
 
 seams :: Fake -> Bool -> ClaudeSeams
@@ -267,12 +324,21 @@ seams f darwin =
       modifyIORef' (fakeCalls f) (<> [sp])
       case specProgram sp of
         "/usr/bin/security"
-          | "-w" `elem` specArgs sp -> maybe (Right (Captured (ExitFailure 44) "" "")) (\c -> Right (Captured ExitSuccess c "")) <$> readIORef (fakeCredential f)
-          | otherwise ->
-              maybe (Right (Captured (ExitFailure 44) "" "")) (\m -> Right (Captured ExitSuccess ("keychain: \"/CANARY/login.keychain-db\"\n" <> m <> "\n    \"acct\"<blob>=\"CANARY-USER\"\n") "")) <$> readIORef (fakeMdat f)
+          | "-w" `elem` specArgs sp -> do
+              failing <- readIORef (fakeSecretFails f)
+              if failing
+                then pure (Right (Captured (ExitFailure 51) "" "CANARY-STDERR"))
+                else maybe (Right (Captured (ExitFailure 44) "" "")) (\c -> Right (Captured ExitSuccess c "")) <$> readIORef (fakeCredential f)
+          | otherwise -> do
+              failing <- readIORef (fakeMdatFails f)
+              if failing
+                then pure (Left TimedOut)
+                else maybe (Right (Captured (ExitFailure 44) "" "")) (\m -> Right (Captured ExitSuccess ("keychain: \"/CANARY/login.keychain-db\"\n" <> m <> "\n    \"acct\"<blob>=\"CANARY-USER\"\n") "")) <$> readIORef (fakeMdat f)
         "claude" -> fmap (\b -> Captured ExitSuccess b "") <$> readIORef (fakeAuth f)
         _ -> pure (Left ProgramNotFound)
-    rd p _ = maybe FileMissing FileContent . lookup p <$> readIORef (fakeFiles f)
+    rd p _ = do
+      unreadable <- readIORef (fakeUnreadable f)
+      if p `elem` unreadable then pure FileUnreadable else maybe FileMissing FileContent . lookup p <$> readIORef (fakeFiles f)
     st p = lookup p <$> readIORef (fakeStamps f)
 
 cacheOf :: Fake -> CacheFiles
@@ -339,20 +405,25 @@ jobTests =
       writeIORef (fakeMdat f) (Just "    \"mdat\"<timedate>=0x32  \"20261218090000Z\\000\"")
       (changed, _, reqs) <- runOnce f True (defaultEnv []) ModeAuto (addUTCTime 10 at)
       (runCache same, runCache changed, length reqs) @?= (FromCache 5, Fresh, 1)
-  , testCase "no Keychain item: credential_unavailable, nothing cached, no secret read" $ do
-      f <- newFake
-      writeIORef (fakeMdat f) Nothing
-      (r, calls, reqs) <- runOnce f True (defaultEnv []) ModeAuto at
-      runOutcome r @?= Failed FailUnavailable ReasonCredentialUnavailable
-      assertBool "no -w" (not (any ("-w" `elem`) (map specArgs calls)))
-      (reqs, programs calls) @?= ([], ["/usr/bin/security find-generic-password -s Claude Code-credentials", "/usr/bin/security find-generic-password -s Claude Code-credentials"])
-      readIORef (fakeEntries f) >>= (@?= []) . map fst
   , testCase "account, organization and plan changes each miss" $
       forM_ [("accountUuid", "CANARY-ACCOUNT-2"), ("organizationUuid", "CANARY-ORG-2"), ("planDisplayName", "Max")] $ \(key, value) -> do
         f <- newFake
         _ <- runOnce f True (defaultEnv []) ModeSubscription at
-        modifyIORef' (fakeFiles f) (map (\(p, b) -> (p, if p == "/h/.claude.json" then replaceValue key value b else b)))
+        setIdentity f (replaceValue key value identityJson)
         (r, _, _) <- runOnce f True (defaultEnv []) ModeSubscription (addUTCTime 5 at)
+        runCache r @?= Fresh
+  , testCase "the mode, the organization type and the rate-limit tier are in the fingerprint" $ do
+      f <- newFake
+      _ <- runOnce f True (defaultEnv []) ModeSubscription at
+      (same, _, _) <- runOnce f True (defaultEnv []) ModeSubscription (addUTCTime 1 at)
+      (mode', _, _) <- runOnce f True (defaultEnv []) ModeAuto (addUTCTime 2 at)
+      runCache same @?= FromCache 1
+      runCache mode' @?= Fresh
+      forM_ [("organizationType", "claude_team"), ("organizationRateLimitTier", "default_claude_max_5x")] $ \(key, value) -> do
+        g <- newFake
+        _ <- runOnce g True (defaultEnv []) ModeSubscription at
+        setIdentity g (replaceValue key value identityJson)
+        (r, _, _) <- runOnce g True (defaultEnv []) ModeSubscription (addUTCTime 5 at)
         runCache r @?= Fresh
   , testCase "environments that differ in one override share no entry" $ do
       f <- newFake
@@ -362,62 +433,181 @@ jobTests =
   , testCase "a method change that leaves every input unchanged is seen after the TTL" $ do
       f <- newFake
       _ <- runOnce f True (defaultEnv []) ModeAuto at
-      writeIORef (fakeAuth f) (Right "{\"loggedIn\":true,\"authMethod\":\"api_key\"}")
+      writeIORef (fakeAuth f) (Right apiKeyLogin)
       (within, _, _) <- runOnce f True (defaultEnv []) ModeAuto (addUTCTime 45 at)
       (after, _, _) <- runOnce f True (defaultEnv []) ModeAuto (addUTCTime 46 at)
       (runCache within, runOutcome after) @?= (FromCache 45, Inapplicable NaNotSubscriptionLogin)
-  , testCase "an identity that cannot be established: no request, not cached" $ do
+  -- step 1: the fingerprint, every run; absence is a value, unreadable state
+  -- means "not cached", and neither is a verdict
+  , testCase "no identity file: still a fingerprint, so an API-key login's verdict is cached" $ do
       f <- newFake
       modifyIORef' (fakeFiles f) (filter ((/= "/h/.claude.json") . fst))
-      (r, calls, reqs) <- runOnce f True (defaultEnv []) ModeAuto at
-      (runOutcome r, calls, reqs) @?= (Failed FailUnavailable ReasonIdentityUnknown, [], [])
-  , testCase "auth status naming another organization: no request" $ do
-      f <- newFake
-      writeIORef (fakeAuth f) (Right "{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"orgId\":\"OTHER\",\"subscriptionType\":\"max\"}")
-      (r, _, reqs) <- runOnce f True (defaultEnv []) ModeAuto at
-      (runOutcome r, reqs) @?= (Failed FailUnavailable ReasonIdentityUnknown, [])
-  , testCase "auth status naming another email: no request" $ do
-      f <- newFake
-      writeIORef (fakeAuth f) (Right "{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"orgId\":\"CANARY-ORG-1\",\"email\":\"bob@example.com\"}")
-      (r, _, reqs) <- runOnce f True (defaultEnv []) ModeAuto at
-      (runOutcome r, reqs) @?= (Failed FailUnavailable ReasonIdentityUnknown, [])
-  , testCase "not logged in is auth_error" $ do
-      f <- newFake
-      writeIORef (fakeAuth f) (Right "{\"loggedIn\":false,\"authMethod\":\"none\"}")
-      (r, _, reqs) <- runOnce f True (defaultEnv []) ModeAuto at
-      (runOutcome r, reqs) @?= (Failed FailAuth ReasonNotLoggedIn, [])
-  , testCase "another login method is not applicable, and that verdict is cached" $ do
-      f <- newFake
-      writeIORef (fakeAuth f) (Right "{\"loggedIn\":true,\"authMethod\":\"api_key\"}")
-      (r1, _, reqs) <- runOnce f True (defaultEnv []) ModeAuto at
+      writeIORef (fakeAuth f) (Right apiKeyLogin)
+      (r1, _, _) <- runOnce f True (defaultEnv []) ModeAuto at
       (r2, calls2, _) <- runOnce f True (defaultEnv []) ModeAuto (addUTCTime 1 at)
-      (runOutcome r1, reqs, runOutcome r2, runCache r2, length calls2) @?= (Inapplicable NaNotSubscriptionLogin, [], Inapplicable NaNotSubscriptionLogin, FromCache 1, 1)
+      (runOutcome r1, runOutcome r2, runCache r2, programs calls2)
+        @?= (Inapplicable NaNotSubscriptionLogin, Inapplicable NaNotSubscriptionLogin, FromCache 1, ["/usr/bin/security find-generic-password -s Claude Code-credentials"])
+  , testCase "no oauthAccount: still a fingerprint (the API-key-only user: windows not applicable, cached)" $ do
+      f <- newFake
+      setIdentity f "{\"numStartups\":3}"
+      writeIORef (fakeAuth f) (Right apiKeyLogin)
+      writeIORef (fakeMdat f) Nothing
+      (r1, _, reqs) <- runOnce f True (defaultEnv []) ModeAuto at
+      (r2, _, _) <- runOnce f True (defaultEnv []) ModeAuto (addUTCTime 1 at)
+      (runOutcome r1, reqs, runCache r2) @?= (Inapplicable NaNotSubscriptionLogin, [], FromCache 1)
+  , testCase "no Keychain item: still a fingerprint, the value is the absence" $ do
+      f <- newFake
+      writeIORef (fakeMdat f) Nothing
+      writeIORef (fakeAuth f) (Right apiKeyLogin)
+      _ <- runOnce f True (defaultEnv []) ModeAuto at
+      (r, _, _) <- runOnce f True (defaultEnv []) ModeAuto (addUTCTime 1 at)
+      runCache r @?= FromCache 1
+  , testCase "an identity file that does not parse: not cached; on a claude.ai login identity_unknown, no request" $
+      forM_ ["not json", "{\"oauthAccount\":5}", "[1,2]"] $ \bytes -> do
+        f <- newFake
+        setIdentity f bytes
+        (r1, _, reqs) <- runOnce f True (defaultEnv []) ModeAuto at
+        (r2, _, _) <- runOnce f True (defaultEnv []) ModeAuto (addUTCTime 1 at)
+        (runOutcome r1, reqs, runCache r2) @?= (Failed FailUnavailable ReasonIdentityUnknown, [], Fresh)
+        readIORef (fakeEntries f) >>= (@?= []) . map fst
+  , testCase "an unreadable identity file: not cached; an API-key login is still not applicable" $ do
+      f <- newFake
+      writeIORef (fakeUnreadable f) ["/h/.claude.json"]
+      writeIORef (fakeAuth f) (Right apiKeyLogin)
+      (r1, _, _) <- runOnce f True (defaultEnv []) ModeAuto at
+      (r2, _, _) <- runOnce f True (defaultEnv []) ModeAuto (addUTCTime 1 at)
+      (runOutcome r1, runCache r2) @?= (Inapplicable NaNotSubscriptionLogin, Fresh)
+  , testCase "a failing Keychain metadata read: not cached, and not a verdict" $ do
+      f <- newFake
+      writeIORef (fakeMdatFails f) True
+      (r1, _, reqs) <- runOnce f True (defaultEnv []) ModeAuto at
+      (r2, _, _) <- runOnce f True (defaultEnv []) ModeAuto (addUTCTime 1 at)
+      assertBool (show (runOutcome r1)) (answeredRun r1)
+      (length reqs, runCache r2) @?= (1, Fresh)
+      readIORef (fakeEntries f) >>= (@?= []) . map fst
+  , testCase "on Linux, no credentials file: still a fingerprint" $ do
+      f <- newFake
+      writeIORef (fakeStamps f) []
+      modifyIORef' (fakeFiles f) (filter ((/= "/h/.claude/.credentials.json") . fst))
+      writeIORef (fakeAuth f) (Right apiKeyLogin)
+      _ <- runOnce f False (defaultEnv []) ModeAuto at
+      (r, _, _) <- runOnce f False (defaultEnv []) ModeAuto (addUTCTime 1 at)
+      runCache r @?= FromCache 1
+  -- step 2: claude auth status on a miss
   , testCase "claude not installed is unavailable" $ do
       f <- newFake
       writeIORef (fakeAuth f) (Left ProgramNotFound)
       (r, _, _) <- runOnce f True (defaultEnv []) ModeAuto at
       runOutcome r @?= Failed FailUnavailable ReasonNotInstalled
+  , testCase "not logged in is auth_error" $ do
+      f <- newFake
+      writeIORef (fakeAuth f) (Right "{\"loggedIn\":false,\"authMethod\":\"none\"}")
+      (r, _, reqs) <- runOnce f True (defaultEnv []) ModeAuto at
+      (runOutcome r, reqs) @?= (Failed FailAuth ReasonNotLoggedIn, [])
+  , testCase "the logged-out macOS user (identity kept, Keychain item gone) is auth_error" $ do
+      f <- newFake
+      writeIORef (fakeMdat f) Nothing
+      writeIORef (fakeCredential f) Nothing
+      writeIORef (fakeAuth f) (Right "{\"loggedIn\":false}")
+      (r, _, reqs) <- runOnce f True (defaultEnv []) ModeAuto at
+      (runOutcome r, reqs) @?= (Failed FailAuth ReasonNotLoggedIn, [])
+  , testCase "another login method is not applicable, and that verdict is cached" $ do
+      f <- newFake
+      writeIORef (fakeAuth f) (Right apiKeyLogin)
+      (r1, _, reqs) <- runOnce f True (defaultEnv []) ModeAuto at
+      (r2, calls2, _) <- runOnce f True (defaultEnv []) ModeAuto (addUTCTime 1 at)
+      (runOutcome r1, reqs, runOutcome r2, runCache r2, length calls2) @?= (Inapplicable NaNotSubscriptionLogin, [], Inapplicable NaNotSubscriptionLogin, FromCache 1, 1)
+  -- step 3: a claude.ai login; the local identity must be established
+  , testCase "a claude.ai login without oauthAccount: identity_unknown, no request" $ do
+      f <- newFake
+      setIdentity f "{\"numStartups\":3}"
+      (r, _, reqs) <- runOnce f True (defaultEnv []) ModeAuto at
+      (runOutcome r, reqs) @?= (Failed FailUnavailable ReasonIdentityUnknown, [])
+  , testCase "oauthAccount without an account or an organization id: identity_unknown, no request" $
+      forM_ ["accountUuid", "organizationUuid"] $ \key -> do
+        f <- newFake
+        setIdentity f (replaceValue key "" identityJson)
+        (r, _, reqs) <- runOnce f True (defaultEnv []) ModeAuto at
+        (runOutcome r, reqs) @?= (Failed FailUnavailable ReasonIdentityUnknown, [])
+  , testCase "auth status naming another organization, or none: identity_unknown, no request" $
+      forM_
+        [ "{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"orgId\":\"OTHER\",\"email\":\"canary.alice@example.com\",\"subscriptionType\":\"max\"}"
+        , "{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"email\":\"canary.alice@example.com\",\"subscriptionType\":\"max\"}"
+        ]
+        $ \auth -> do
+          f <- newFake
+          writeIORef (fakeAuth f) (Right auth)
+          (r, _, reqs) <- runOnce f True (defaultEnv []) ModeAuto at
+          (runOutcome r, reqs) @?= (Failed FailUnavailable ReasonIdentityUnknown, [])
+  , testCase "another email, or an email missing on either side: identity_unknown, no request" $ do
+      let other = "{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"orgId\":\"CANARY-ORG-1\",\"email\":\"bob@example.com\",\"subscriptionType\":\"max\"}"
+          missing = "{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"orgId\":\"CANARY-ORG-1\",\"subscriptionType\":\"max\"}"
+      forM_ [(other, identityJson), (missing, identityJson), (authJson, replaceValue "emailAddress" "" identityJson)] $ \(auth, ident) -> do
+        f <- newFake
+        writeIORef (fakeAuth f) (Right auth)
+        setIdentity f ident
+        (r, _, reqs) <- runOnce f True (defaultEnv []) ModeAuto at
+        (runOutcome r, reqs) @?= (Failed FailUnavailable ReasonIdentityUnknown, [])
+  , testCase "no credential while auth status says logged in: credential_unavailable, no request" $ do
+      f <- newFake
+      writeIORef (fakeCredential f) Nothing
+      (r, _, reqs) <- runOnce f True (defaultEnv []) ModeAuto at
+      (runOutcome r, reqs) @?= (Failed FailUnavailable ReasonCredentialUnavailable, [])
+  , testCase "an unreadable or unparseable credential: credential_unavailable, no request" $ do
+      f <- newFake
+      writeIORef (fakeSecretFails f) True
+      (r1, _, reqs1) <- runOnce f True (defaultEnv []) ModeAuto at
+      g <- newFake
+      writeIORef (fakeCredential g) (Just "not json")
+      (r2, _, reqs2) <- runOnce g True (defaultEnv []) ModeAuto at
+      (runOutcome r1, reqs1, runOutcome r2, reqs2)
+        @?= (Failed FailUnavailable ReasonCredentialUnavailable, [], Failed FailUnavailable ReasonCredentialUnavailable, [])
+  , testCase "an expired credential: credential_expired, no request" $ do
+      f <- newFake
+      writeIORef (fakeCredential f) (Just "{\"claudeAiOauth\":{\"accessToken\":\"t\",\"expiresAt\":1000,\"subscriptionType\":\"max\",\"rateLimitTier\":\"default_claude_max_20x\"}}")
+      (r, _, reqs) <- runOnce f True (defaultEnv []) ModeAuto at
+      (runOutcome r, reqs) @?= (Failed FailAuth ReasonCredentialExpired, [])
+  , testCase "a subscription type that differs, or is missing on either side: identity_unknown, no request" $ do
+      let noSub = "{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"orgId\":\"CANARY-ORG-1\",\"email\":\"canary.alice@example.com\"}"
+      forM_
+        [ (authJson, Just "{\"claudeAiOauth\":{\"accessToken\":\"t\",\"subscriptionType\":\"pro\",\"rateLimitTier\":\"default_claude_max_20x\"}}")
+        , (authJson, Just "{\"claudeAiOauth\":{\"accessToken\":\"t\",\"rateLimitTier\":\"default_claude_max_20x\"}}")
+        , (noSub, Just credentialJson)
+        ]
+        $ \(auth, cred) -> do
+          f <- newFake
+          writeIORef (fakeAuth f) (Right auth)
+          writeIORef (fakeCredential f) cred
+          (r, _, reqs) <- runOnce f True (defaultEnv []) ModeAuto at
+          (runOutcome r, reqs) @?= (Failed FailUnavailable ReasonIdentityUnknown, [])
+  -- mode "subscription": no auth status
   , testCase "mode subscription starts no auth status and needs no claude" $ do
       f <- newFake
       writeIORef (fakeAuth f) (Left ProgramNotFound)
       (r, calls, _) <- runOnce f True (defaultEnv []) ModeSubscription at
       assertBool (show (runOutcome r)) (answeredRun r)
       assertBool "no claude" ("claude auth status --json" `notElem` programs calls)
-  , testCase "an expired credential: credential_expired, no request" $ do
+  , testCase "mode subscription without oauthAccount, or without a credential: auth_error, no request" $ do
       f <- newFake
-      writeIORef (fakeCredential f) (Just "{\"claudeAiOauth\":{\"accessToken\":\"t\",\"expiresAt\":1000,\"subscriptionType\":\"max\",\"rateLimitTier\":\"default_claude_max_20x\"}}")
-      (r, _, reqs) <- runOnce f True (defaultEnv []) ModeAuto at
-      (runOutcome r, reqs) @?= (Failed FailAuth ReasonCredentialExpired, [])
-  , testCase "a credential of another plan than the identity: no request" $ do
+      setIdentity f "{}"
+      (r1, _, reqs1) <- runOnce f True (defaultEnv []) ModeSubscription at
+      g <- newFake
+      writeIORef (fakeCredential g) Nothing
+      (r2, _, reqs2) <- runOnce g True (defaultEnv []) ModeSubscription at
+      (runOutcome r1, reqs1, runOutcome r2, reqs2) @?= (Failed FailAuth ReasonNotLoggedIn, [], Failed FailAuth ReasonNotLoggedIn, [])
+  , testCase "mode subscription with an unreadable credential: credential_unavailable" $ do
       f <- newFake
-      writeIORef (fakeCredential f) (Just "{\"claudeAiOauth\":{\"accessToken\":\"t\",\"subscriptionType\":\"pro\",\"rateLimitTier\":\"default_claude_pro\"}}")
-      (r, _, reqs) <- runOnce f True (defaultEnv []) ModeAuto at
-      (runOutcome r, reqs) @?= (Failed FailUnavailable ReasonIdentityUnknown, [])
-  , testCase "a missing Keychain secret is not logged in" $ do
-      f <- newFake
-      writeIORef (fakeCredential f) Nothing
-      (r, _, reqs) <- runOnce f True (defaultEnv []) ModeAuto at
-      (runOutcome r, reqs) @?= (Failed FailAuth ReasonNotLoggedIn, [])
+      writeIORef (fakeSecretFails f) True
+      (r, _, reqs) <- runOnce f True (defaultEnv []) ModeSubscription at
+      (runOutcome r, reqs) @?= (Failed FailUnavailable ReasonCredentialUnavailable, [])
+  -- a directory variable that is set but empty: never the default item
+  , testCase "a set but empty directory variable: credential_unavailable, no Keychain read, not cached" $
+      forM_ ["CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CONFIG_DIR"] $ \var -> do
+        f <- newFake
+        (r1, calls, reqs) <- runOnce f True (defaultEnv [(var, "")]) ModeAuto at
+        (r2, _, _) <- runOnce f True (defaultEnv [(var, "")]) ModeAuto (addUTCTime 1 at)
+        (runOutcome r1, reqs, runCache r2) @?= (Failed FailUnavailable ReasonCredentialUnavailable, [], Fresh)
+        [c | c <- programs calls, "security" `isInfixOf` c] @?= []
   , testCase "short deadlines: 5 s for auth status and for each Keychain read" $
       map limitSeconds [authStatusLimits, keychainLimits] @?= [5, 5]
   , testCase "HTTP answers and failures" $ do
@@ -474,6 +664,8 @@ jobTests =
       assertBool "an entry was stored" (isJust (lookup SourceClaudeSession entries))
   ]
   where
+    setIdentity f bytes = modifyIORef' (fakeFiles f) (\fs -> ("/h/.claude.json", bytes) : filter ((/= "/h/.claude.json") . fst) fs)
+    apiKeyLogin = "{\"loggedIn\":true,\"authMethod\":\"api_key\"}"
     replaceValue key value bytes =
       let (a, b) = BS.breakSubstring ("\"" <> key <> "\":\"") bytes
           rest = BS.drop (BS.length key + 4) b
