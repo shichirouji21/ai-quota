@@ -4,9 +4,11 @@ import System.Environment (getArgs, getProgName, lookupEnv, withArgs)
 import Test.Tasty (defaultMain, testGroup)
 
 import qualified Test.App
+import qualified Test.Cache
 import qualified Test.Cli
 import qualified Test.Config
 import qualified Test.Contract
+import qualified Test.Coordinator
 import qualified Test.Executable
 import qualified Test.Http
 import qualified Test.Money
@@ -40,6 +42,8 @@ runTests =
       , Test.Select.tests
       , Test.App.tests
       , Test.Process.tests
+      , Test.Cache.tests
+      , Test.Coordinator.tests
       , Test.Http.tests
       , Test.Structure.tests
       , Test.Render.tests

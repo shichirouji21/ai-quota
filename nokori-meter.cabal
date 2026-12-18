@@ -29,8 +29,11 @@ library
   hs-source-dirs:   src
   exposed-modules:
     Nokori.App
+    Nokori.Cache
     Nokori.Cli
     Nokori.Config
+    Nokori.Coordinator
+    Nokori.Fingerprint
     Nokori.Json
     Nokori.Model
     Nokori.Money
@@ -52,9 +55,11 @@ library
   autogen-modules:  Paths_nokori_meter
   c-sources:        cbits/nokori_child.c
   build-depends:
+    , aeson               ^>=2.2
     , bytestring
     , case-insensitive
     , containers
+    , crypton             ^>=1.0
     , crypton-connection  ^>=0.4
     , crypton-x509-store
     , directory
@@ -85,9 +90,11 @@ test-suite nokori-test
   main-is:            Main.hs
   other-modules:
     Test.App
+    Test.Cache
     Test.Cli
     Test.Config
     Test.Contract
+    Test.Coordinator
     Test.Executable
     Test.Http
     Test.Money

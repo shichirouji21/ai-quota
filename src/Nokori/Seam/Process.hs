@@ -317,7 +317,8 @@ realCapture reg times sp lim = do
             else do
               code <- reapIfDone c
               now' <- getMonotonicTime
-              err <- timeout (micros (max 0 (end - now'))) (takeMVar errVar)
+              waited <- timeout (micros (max 0 (end - now'))) (takeMVar errVar)
+              err <- maybe (tryTakeMVar errVar) (pure . Just) waited
               pure $ case code of
                 Just e -> Right (Captured e bytes (maybe "" id err))
                 Nothing -> Left TimedOut
