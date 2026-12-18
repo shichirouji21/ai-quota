@@ -56,6 +56,11 @@ forbidden =
   , "\"PATCH\""
   ]
 
+-- | Paths of the admin APIs that change or decide something: no product
+-- file names them.
+writePaths :: [Text]
+writePaths = ["spend_limit_increase_requests", "/approve", "/deny", "spend_limits/{", "/v1/organizations/spend_limits\""]
+
 -- | In the HTTP seam, these modules may be imported only with an explicit
 -- list drawn from these names: whatever builds a connection context or a
 -- manager by itself (and could load the library's default trust store)
@@ -156,6 +161,7 @@ violations files = concatMap check files
            ]
         <> [path <> ": foreign import" | "foreign import" `T.isInfixOf` txt, path /= processSeam]
         <> [path <> ": names " <> T.unpack f | f <- forbidden, f `T.isInfixOf` txt]
+        <> [path <> ": names the admin path " <> T.unpack w | w <- writePaths, w `T.isInfixOf` txt]
         <> [ path <> ": an HTTP method other than GET"
            | l <- T.lines txt
            , "H.method =" `T.isInfixOf` l
@@ -207,8 +213,13 @@ tests =
               , ("src/Nokori/Cache.hs", "module X where\nimport System.Directory\n")
               , -- a submodule of the umbrella that does not reach processes (control)
                 ("src/Nokori/Cache.hs", "module X where\nimport System.Posix.Files (fileMode)\n")
+              , -- admin paths that change or decide something
+                ("src/Nokori/Provider/ClaudeAdmin.hs", "module X where\nx = \"/v1/organizations/spend_limit_increase_requests\"\n")
+              , ("src/Nokori/Provider/ClaudeAdmin.hs", "module X where\nx = \"/v1/organizations/spend_limits\"\n")
+              , -- the read path itself is allowed (control)
+                ("src/Nokori/Provider/ClaudeAdmin.hs", "module X where\nx = \"/v1/organizations/spend_limits/effective\"\n")
               ]
-        map (length . violations . pure) planted @?= [1, 1, 1, 1, 1, 1, 0]
+        map (length . violations . pure) planted @?= [1, 1, 1, 1, 1, 1, 0, 1, 1, 0]
     , testCase "the HTTP seam's import allowlist and context rule find planted violations (control)" $ do
         seam <- TIO.readFile httpSeam
         let planted =
