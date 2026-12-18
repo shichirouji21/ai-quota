@@ -69,8 +69,12 @@ runJobs clock cache deadline jobs = do
     worker j = do
       r <- trySync (job j)
       pure (either (const (internal j)) id r)
+    -- the identity is only for the cache: without one it is not computed
+    identity j = case cache of
+      Nothing -> pure Nothing
+      Just _ -> either (const Nothing) id <$> trySync (jobIdentity j)
     job j = do
-      fp <- either (const Nothing) id <$> trySync (jobIdentity j)
+      fp <- identity j
       now <- clock
       lookedUp <- case (cache, fp) of
         (Just c, Just f) -> decide now (jobTtl j) (jobSource j) f <$> loadEntry c (jobSource j)
@@ -82,7 +86,7 @@ runJobs clock cache deadline jobs = do
           fetched <- trySync (jobFetch j >>= \o -> evaluate (length (show o)) >> pure o)
           t1 <- getMonotonicTime
           let outcome = either (const (Failed FailError ReasonInternal)) id fetched
-          fp' <- either (const Nothing) id <$> trySync (jobIdentity j)
+          fp' <- maybe (pure Nothing) (const (identity j)) fp
           done <- clock
           let entry = do
                 f <- fp

@@ -131,15 +131,16 @@ miss nokori asks `claude auth status --json` which login is active (so
 `claude` must be on `PATH`, except with `mode = "subscription"`), checks it
 against the account in `~/.claude.json`, reads the stored token (on macOS
 from the Keychain item Claude Code uses, elsewhere from
-`~/.claude/.credentials.json`) and sends one request,
-`GET https://api.anthropic.com/api/oauth/usage`. The token is never
-refreshed; an expired one is reported with the advice to open Claude Code.
-macOS may ask once whether `security` may read the Keychain item. With
-`CLAUDE_CONFIG_DIR` (or `CLAUDE_SECURESTORAGE_CONFIG_DIR`) set, nokori
-reads only the Keychain item that Claude Code derives from that directory,
-never the default one; when such a variable is set but empty, no item is
-read and the credential is reported as unavailable. A login by API key or
-another method makes the windows `not_applicable`.
+`~/.claude/.credentials.json`) and sends one request, `GET
+https://api.anthropic.com/api/oauth/usage`. The token is never refreshed; an
+expired one is reported with the advice to open Claude Code. macOS may ask
+once whether `security` may read the Keychain item. With `CLAUDE_CONFIG_DIR`
+(or `CLAUDE_SECURESTORAGE_CONFIG_DIR`) set, nokori reads only the Keychain
+item that Claude Code derives from that directory, never the default one
+(the name is derived as the program of Claude Code 2.1.334 does it; it was
+not observed with a second login); when such a variable is set but empty, no
+item is read and the credential is reported as unavailable. A login by API
+key or another method makes the windows `not_applicable`.
 
 **Claude, admin billing.** For an organization's own spend data, per person:
 
@@ -169,7 +170,10 @@ the state of the stored credential; for Codex and gh: their stored login
 file; for admin billing: the key, the user and the mode), and only while it
 is fresh: 45 seconds for the login-based sources, 15 minutes for admin
 billing. A run served entirely from the cache
-starts no process and sends no request. Failures are not cached, except that
+sends no request and starts no vendor tool. On macOS with Claude enabled it
+still starts one `security` call per run, which reads the modification date
+of Claude Code's Keychain item (not its secret) to tell whether the stored
+login changed. Failures are not cached, except that
 a rate-limited source (HTTP 429) is not asked again within its period.
 `--no-cache` neither reads nor writes the cache.
 
@@ -193,7 +197,10 @@ within about two seconds more.
   shown as reason codes with nokori's own messages, and labels from a vendor
   appear only when they are short plain tokens.
 - HTTP is GET only, to `api.anthropic.com` only, with certificate
-  verification, no redirects, a 10-second deadline and a 1 MiB bound.
+  verification, no redirects, a 1 MiB bound and a 10-second deadline for
+  connecting, the TLS handshake and the answer. Resolving the host name
+  cannot be interrupted; it is bounded only by the run's 20-second
+  deadline.
   Trusted certificates come from `SSL_CERT_FILE` when set, otherwise from
   `NOKORI_CA_BUNDLE` (the Nix package sets it to its own CA bundle),
   otherwise from the system bundle; a variable that names no usable

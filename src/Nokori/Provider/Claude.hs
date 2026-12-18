@@ -218,22 +218,20 @@ parseCredential bytes = do
 data UsageContext = UsageContext
   { contextUltra :: !Bool
   , contextIndividual :: !Bool
-  , contextServesSpend :: !Bool
   , contextPlan :: !(Maybe Text)
   }
   deriving stock (Eq, Show)
 
 -- | A login is identified as Ultra by Claude Code's plan label or tier;
 -- as an individual subscription by its organization type.
-usageContext :: Identity -> Maybe AuthStatus -> Maybe Credential -> Bool -> UsageContext
-usageContext ident auth cred servesSpend =
+usageContext :: Identity -> Maybe AuthStatus -> Maybe Credential -> UsageContext
+usageContext ident auth cred =
   UsageContext
     { contextUltra =
         identityPlanName ident == Just "Ultra"
           || (authPlanTier =<< auth) == Just "max_20x"
           || (credentialTier =<< cred) == Just "default_claude_max_20x"
     , contextIndividual = identityOrgType ident `elem` map Just ["claude_pro", "claude_max"]
-    , contextServesSpend = servesSpend
     , contextPlan = identityPlanName ident >>= \p -> if isLabel p then Just p else Nothing
     }
 
@@ -252,12 +250,13 @@ knownKeys =
 -- five-hour window when reported; not applicable only on an Ultra login
 -- whose non-empty @limits[]@ are all of recognized kinds and that reports
 -- none; otherwise left unknown. Member-session spend from @spend@, else
--- @extra_usage@.
+-- @extra_usage@, always: whether it is shown is decided by selection, so
+-- that a cached snapshot does not depend on the spend configuration.
 normalizeUsage :: UTCTime -> UsageContext -> Obj -> Snapshot
 normalizeUsage now ctx o =
   Snapshot
     { snapFetchedAt = now
-    , snapMetrics = catMaybes [fiveHour] <> catMaybes [weekly] <> catMaybes [fable] <> others <> [spendMetric | contextServesSpend ctx]
+    , snapMetrics = catMaybes [fiveHour] <> catMaybes [weekly] <> catMaybes [fable] <> others <> [spendMetric]
     , snapPlan = contextPlan ctx
     , snapNotes = []
     , snapIgnored = length unknownKinds + nonObjects + length unknownKeys
@@ -468,8 +467,8 @@ usageRequest token =
 -- a comparison needs that is missing means identity_unknown, and no
 -- request is made. In mode "subscription" there is no auth status, and an
 -- absent account or credential is auth_error.
-sessionJob :: ClaudeSeams -> ClaudeEnv -> ClaudeMode -> Bool -> IO Job
-sessionJob seams env mode servesSpend =
+sessionJob :: ClaudeSeams -> ClaudeEnv -> ClaudeMode -> IO Job
+sessionJob seams env mode =
   pure
     Job
       { jobSource = SourceClaudeSession
@@ -626,7 +625,7 @@ sessionJob seams env mode servesSpend =
                 Left HttpRefused -> Failed FailError ReasonInternal
                 Right (Response status body)
                   | status == 200 -> case parseObject body of
-                      Just o -> Answered (normalizeUsage done (usageContext i auth (Just c) servesSpend) o)
+                      Just o -> Answered (normalizeUsage done (usageContext i auth (Just c)) o)
                       Nothing -> Failed FailError ReasonProtocolError
                   | status == 401 || status == 403 -> Failed FailAuth ReasonAuthRejected
                   | status == 429 -> Failed FailUnavailable ReasonRateLimited

@@ -145,6 +145,13 @@ tests =
             modifyIORef' (fakeNow fake) (addUTCTime 46)
             _ <- runWith fake (Just (files fake)) 5 [j]
             readIORef n >>= (@?= 2)
+        , testCase "without the cache no identity is computed" $ do
+            fake <- newFake
+            calls <- newIORef (0 :: Int)
+            let j = Job SourceCodexAppServer 45 (modifyIORef' calls (+ 1) >> pure (Just "fp")) (pure answer)
+            (rs, _) <- runWith fake Nothing 5 [j]
+            outcomes rs @?= [answer]
+            readIORef calls >>= (@?= 0)
         , testCase "without the cache nothing is read or written" $ do
             fake <- newFake
             (j, n) <- counted SourceCodexAppServer (pure (Just "fp")) (pure answer)

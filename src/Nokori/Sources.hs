@@ -109,7 +109,7 @@ buildJobs seams cfg = mapM (\p -> (,) p <$> jobsFor p)
             then case resolveClaudeEnv env of
               Nothing -> pure [Job SourceClaudeSession sessionTtl (pure Nothing) (pure (Failed FailUnavailable ReasonIdentityUnknown))]
               Just cenv ->
-                (: []) <$> sessionJob (ClaudeSeams procs files (seamsHttp seams) (seamsClock seams) (seamsDarwin seams) removeEnv) cenv (claudeMode claude) servesSpend
+                (: []) <$> sessionJob (ClaudeSeams procs files (seamsHttp seams) (seamsClock seams) (seamsDarwin seams) removeEnv) cenv (claudeMode claude)
             else pure []
         let admin = case plan of
               SpendAdminNotContactable kind why -> [Job (adminSource kind) sessionTtl (pure Nothing) (pure (NotContactable why))]

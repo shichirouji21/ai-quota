@@ -117,9 +117,9 @@ parsingTests =
 -- Normalization
 
 ultra, team, individual :: UsageContext
-ultra = UsageContext True True True (Just "Ultra")
-individual = UsageContext False True True (Just "Pro")
-team = UsageContext False False True (Just "Team")
+ultra = UsageContext True True (Just "Ultra")
+individual = UsageContext False True (Just "Pro")
+team = UsageContext False False (Just "Team")
 
 norm :: UsageContext -> ByteString -> IO Snapshot
 norm ctx bytes = maybe (assertFailure "not an object") (pure . normalizeUsage at ctx) (parseObject bytes)
@@ -363,7 +363,7 @@ runOnce :: Fake -> Bool -> ClaudeEnv -> ClaudeMode -> UTCTime -> IO (SourceRun, 
 runOnce f darwin env mode now = do
   writeIORef (fakeCalls f) []
   writeIORef (fakeRequests f) []
-  job <- sessionJob (seams f darwin) env mode True
+  job <- sessionJob (seams f darwin) env mode
   t0 <- getMonotonicTime
   rs <- runJobs (pure now) (Just (cacheOf f)) (t0 + 5) [job]
   calls <- readIORef (fakeCalls f)
@@ -733,6 +733,12 @@ enterpriseConfig =
   claudeOnly
     <> "[providers.claude]\nmode = \"enterprise\"\n[providers.claude.billing]\nadmin_key_env = \"SOME_ADMIN_KEY\"\nuser_id = \"user_01SYNTHETICCANARY000001\"\n"
 
+-- | Claude only, mode auto, admin billing configured: an sk-ant-api01- key
+-- makes it Enterprise.
+autoBillingConfig :: BS.ByteString
+autoBillingConfig =
+  claudeOnly <> "[providers.claude.billing]\nadmin_key_env = \"SOME_ADMIN_KEY\"\nuser_id = \"user_01SYNTHETICCANARY000001\"\n"
+
 claudeOnly :: BS.ByteString
 claudeOnly = "[providers.codex]\nenabled = false\n[providers.copilot]\nenabled = false\n"
 
@@ -838,6 +844,30 @@ wiringTests =
             Just r -> readIORef r >>= \rs -> assertBool "the key and the user id reached the server (control)" (any (\q -> BC.pack key `BS.isInfixOf` q && "user_01SYNTHETICCANARY000001" `BS.isInfixOf` q) rs)
             Nothing -> pure ()
           [c | c <- ["CANARY", "user_01SYNTHETIC", "sk-ant"], any (c `BS.isInfixOf`) (concat [[o, e] | (_, o, e) <- runs])] @?= []
+  , testCase "a session entry stored while admin billing served spend answers a run without billing truly" $ do
+      f <- newFake
+      limits <- BS.readFile "test/fixtures/claude/spend_limits_monthly.json"
+      writeIORef (fakeByPath f) [("/v1/organizations/spend_limits/effective", Right (Response 200 limits))]
+      (_, withBilling, _) <- runProgram f autoBillingConfig [("SOME_ADMIN_KEY", "sk-ant-api01-x")] ["--statusline"]
+      (_, without, _) <- runProgram f claudeOnly [] ["--statusline"]
+      (_, again, _) <- runProgram f claudeOnly [] ["--statusline"]
+      usageRequests <- length . filter ((== "/api/oauth/usage") . requestPath) <$> readIORef (fakeRequests f)
+      -- the session entry of the first run serves both later runs (one usage request in all)
+      (withBilling, without, again, usageRequests)
+        @?= ( "claude 5h:n/a wk:54% fable:12% spend:$314.02/$500.00\n"
+            , "claude 5h:n/a wk:54% fable:12% spend:n/a\n"
+            , "claude 5h:n/a wk:54% fable:12% spend:n/a\n"
+            , 1
+            )
+  , testCase "a session entry stored without admin billing answers a run with billing: spend from the admin source" $ do
+      f <- newFake
+      limits <- BS.readFile "test/fixtures/claude/spend_limits_monthly.json"
+      writeIORef (fakeByPath f) [("/v1/organizations/spend_limits/effective", Right (Response 200 limits))]
+      (_, without, _) <- runProgram f claudeOnly [] ["--statusline"]
+      (_, withBilling, _) <- runProgram f autoBillingConfig [("SOME_ADMIN_KEY", "sk-ant-api01-x")] ["--statusline"]
+      usageRequests <- length . filter ((== "/api/oauth/usage") . requestPath) <$> readIORef (fakeRequests f)
+      (without, withBilling, usageRequests)
+        @?= ("claude 5h:n/a wk:54% fable:12% spend:n/a\n", "claude 5h:n/a wk:54% fable:12% spend:$314.02/$500.00\n", 1)
   , testCase "a 429 from admin billing: no second request within the billing period" $ do
       f <- newFake
       writeIORef (fakeByPath f) [("/v1/organizations/spend_limits/effective", Right (Response 429 ""))]
