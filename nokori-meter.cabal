@@ -37,6 +37,7 @@ library
     Nokori.Json
     Nokori.Model
     Nokori.Money
+    Nokori.Provider.Claude
     Nokori.Provider.Codex
     Nokori.Provider.Copilot
     Nokori.Provider.Json
@@ -77,6 +78,7 @@ library
     , tls                 ^>=2.1
     , toml-parser         ^>=2.0
     , tz                  ^>=0.1.3
+    , unicode-transforms
     , unix
 
 executable nokori
@@ -95,6 +97,7 @@ test-suite nokori-test
   other-modules:
     Test.App
     Test.Cache
+    Test.Claude
     Test.Cli
     Test.Codex
     Test.Config

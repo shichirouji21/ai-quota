@@ -5,6 +5,7 @@ module Nokori.Provider.Json
   ( Obj
   , parseObject
   , field
+  , pairs
   , object
   , number
   , integer
@@ -30,6 +31,10 @@ parseObject bytes = case A.decodeStrict bytes of
 
 field :: Text -> Obj -> Maybe A.Value
 field k = KM.lookup (K.fromText k)
+
+-- | The members of an object, in key order.
+pairs :: Obj -> [(Text, A.Value)]
+pairs o = [(K.toText k, v) | (k, v) <- KM.toList o]
 
 object :: Text -> Obj -> Maybe Obj
 object k o = case field k o of
