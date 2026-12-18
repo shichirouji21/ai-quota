@@ -157,6 +157,7 @@ data Reason
   | ReasonBillingKeyUnset !Text
   | ReasonBillingKindUndecidable
   | ReasonSpendLimitsNotSupported
+  | ReasonAdminKeyRejected
   | ReasonNoSource
   | ReasonInternal
   deriving stock (Eq, Show)
@@ -186,6 +187,7 @@ reasonCode = \case
   ReasonBillingKeyUnset _ -> "billing_key_unset"
   ReasonBillingKindUndecidable -> "billing_kind_undecidable"
   ReasonSpendLimitsNotSupported -> "spend_limits_not_supported"
+  ReasonAdminKeyRejected -> "admin_key_rejected"
   ReasonNoSource -> "no_source"
   ReasonInternal -> "internal_error"
 
@@ -214,6 +216,8 @@ reasonMessage = \case
   ReasonBillingKeyUnset var -> "environment variable " <> var <> " is not set"
   ReasonBillingKindUndecidable ->
     "cannot tell an Enterprise key from a Console key; set providers.claude.mode"
+  ReasonAdminKeyRejected ->
+    "Anthropic rejected the admin key, or it lacks the read scope (read:spend_limits for Enterprise spend limits; a Console Admin key or read:analytics for cost)"
   ReasonSpendLimitsNotSupported ->
     "this organization has no Enterprise spend limits; for a Console organization set mode = \"console\""
   ReasonNoSource ->

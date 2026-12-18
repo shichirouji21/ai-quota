@@ -343,7 +343,7 @@ reasonP = A.withObject "reason" $ \o -> do
       [ ReasonNotInstalled, ReasonStartFailed, ReasonNotLoggedIn, ReasonAuthRejected, ReasonCredentialExpired, ReasonCredentialUnavailable
       , ReasonIdentityUnknown, ReasonTimeout, ReasonProtocolError, ReasonRpcError
       , ReasonRateLimited, ReasonNetworkError, ReasonTlsTrustUnavailable, ReasonResponseTooLarge, ReasonAttributionMismatch
-      , ReasonBillingUserIdMissing, ReasonBillingKeyNotConfigured, ReasonBillingKindUndecidable, ReasonSpendLimitsNotSupported, ReasonNoSource, ReasonInternal
+      , ReasonBillingUserIdMissing, ReasonBillingKeyNotConfigured, ReasonBillingKindUndecidable, ReasonSpendLimitsNotSupported, ReasonAdminKeyRejected, ReasonNoSource, ReasonInternal
       ]
 
 enumP :: [(Text, a)] -> Text -> A.Parser a

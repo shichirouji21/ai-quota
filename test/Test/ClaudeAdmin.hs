@@ -101,16 +101,16 @@ requestTests =
       requestPath r1 @?= "/v1/organizations/spend_limits/effective"
       requestQuery r1 @?= [("user_ids[]", mine), ("period[]", "monthly"), ("limit", "100")]
       requestQuery r2 @?= [("user_ids[]", mine), ("period[]", "monthly"), ("limit", "100"), ("page", "CURSOR-1")]
-      lookup "x-api-key" (requestHeaders r1) @?= Just key
-      lookup "anthropic-version" (requestHeaders r1) @?= Just "2026-10-21"
-      [h | (h, _) <- requestHeaders r1, h `elem` ["authorization", "anthropic-beta"]] @?= []
+      requestHeaders r1
+        @?= [("x-api-key", key), ("anthropic-version", "2026-10-21"), ("user-agent", "nokori-meter/1.0.0"), ("accept", "application/json")]
       assertBool "the key is in no path or query" (not (any (BS.isInfixOf "CANARY-ADMIN") (requestPath r1 : map snd (requestQuery r2))))
   , testCase "console: from 00:00 UTC on the first of the month, no ending_at, the actor filter and grouping" $ do
       let r = consoleRequest user key (utc 2026 12 1 0 0 0) Nothing
       requestPath r @?= "/v1/organizations/analytics/cost"
       requestQuery r @?= [("starting_at", "2026-12-01T00:00:00Z"), ("actor_ids[]", mine), ("group_by[]", "actor"), ("limit", "100")]
-      lookup "anthropic-beta" (requestHeaders r) @?= Just "analytics-usage-cost-2026-08-24"
-      lookup "x-api-key" (requestHeaders r) @?= Just key
+      requestHeaders r
+        @?= [ ("x-api-key", key), ("anthropic-version", "2026-10-21"), ("user-agent", "nokori-meter/1.0.0")
+            , ("accept", "application/json"), ("anthropic-beta", "analytics-usage-cost-2026-08-24") ]
       assertBool "no ending_at" (not (any ((== "ending_at") . fst) (requestQuery r)))
   , testCase "console: the start sent at the month, leap-February and year boundaries" $
       forM_
@@ -165,6 +165,13 @@ enterpriseTests =
         , "{\"actor\":{\"type\":\"user_actor\",\"user_id\":\"" <> mine <> "X\"},\"period\":\"monthly\",\"currency\":\"USD\",\"amount\":\"1\",\"period_to_date_spend\":\"0\"}"
         ]
         $ \r -> enterprise [rowsPage [r]] >>= (@?= Failed FailError ReasonAttributionMismatch)
+  , testCase "an actor of another type that carries the configured id: attribution_mismatch" $ do
+      o <- enterprise [rowsPage [row mine "monthly" (",\"actor\":{\"type\":\"scoped_api_key_actor\",\"user_id\":\"" <> mine <> "\",\"scoped_api_key_id\":\"k\"}")]]
+      o @?= Failed FailError ReasonAttributionMismatch
+  , testCase "a monthly row without an amount member fails; only an explicit null is unlimited" $ do
+      absent <- enterprise [rowsPage ["{\"actor\":{\"type\":\"user_actor\",\"user_id\":\"" <> mine <> "\"},\"period\":\"monthly\",\"currency\":\"USD\",\"period_to_date_spend\":\"100\"}"]]
+      explicit <- enterprise [rowsPage [row mine "monthly" ",\"amount\":null"]]
+      (absent, fmap spendLimit (reportedSpend explicit)) @?= (Failed FailError ReasonProtocolError, Just LimitUnlimited)
   , testCase "a scope of another kind (seat tier) is the user's own row (control)" $ do
       o <- enterprise [rowsPage ["{\"actor\":{\"type\":\"user_actor\",\"user_id\":\"" <> mine <> "\"},\"scope\":{\"type\":\"seat_tier\",\"seat_tier\":\"x\"},\"period\":\"monthly\",\"currency\":\"USD\",\"amount\":\"1\",\"period_to_date_spend\":\"1\"}"]]
       assertBool (show o) (isJust (reportedSpend o))
@@ -188,12 +195,18 @@ enterpriseTests =
   , testCase "a spend reading of zero carries its note" $ do
       o <- enterprise [rowsPage [row mine "monthly" ",\"period_to_date_spend\":\"0\""]]
       fmap spendNotes (reportedSpend o) @?= Just [NoteZeroMayBeUnavailable]
+  , testCase "amounts and spends with more decimals than the page's example are exact, not failures" $ do
+      o1 <- enterprise [rowsPage [row mine "monthly" ",\"period_to_date_spend\":\"41280.1250\""]]
+      o2 <- enterprise [rowsPage [row mine "monthly" ",\"period_to_date_spend\":\"41280.125\""]]
+      o3 <- enterprise [rowsPage [row mine "monthly" ",\"amount\":\"50000.5\",\"period_to_date_spend\":\"0.000000001\""]]
+      (fmap spendAmount (reportedSpend o1), fmap spendAmount (reportedSpend o2)) @?= (Just (Money 412.80125 usd), Just (Money 412.80125 usd))
+      fmap (\sp -> (spendLimit sp, spendAmount sp)) (reportedSpend o3) @?= Just (LimitEnforced (Money 500.005 usd) OriginUser, Money 0.00000000001 usd)
   , testCase "malformed amounts fail the result, never a number" $
-      forM_ ["\"-1\"", "\"1.5\"", "\"1e3\"", "\"\"", "12", "\"abc\""] $ \a -> do
+      forM_ ["\"-1\"", "\"+1\"", "\"1e3\"", "\"\"", "\".5\"", "\"5.\"", "12", "\"abc\"", "\"1." <> BC.replicate 31 '1' <> "\""] $ \a -> do
         o <- enterprise [rowsPage [row mine "monthly" (",\"amount\":" <> a)]]
         o @?= Failed FailError ReasonProtocolError
-  , testCase "a spend with more than three decimals or a sign fails" $
-      forM_ ["\"1.0005\"", "\"-3\"", "\"+3\"", "\"1,5\""] $ \a -> do
+  , testCase "a spend given as a number, with a sign, an exponent or a comma fails" $
+      forM_ ["1", "\"-3\"", "\"+3\"", "\"1,5\"", "\"1e2\"", "\"1." <> BC.replicate 31 '0' <> "\""] $ \a -> do
         o <- enterprise [rowsPage [row mine "monthly" (",\"period_to_date_spend\":" <> a)]]
         o @?= Failed FailError ReasonProtocolError
   ]
@@ -222,8 +235,13 @@ consolePage rows refreshed more =
   "{\"data\":[" <> rows <> "],\"data_refreshed_at\":" <> refreshed <> ",\"has_more\":" <> more <> ",\"next_page\":null}"
 
 costRow :: BS.ByteString -> BS.ByteString -> BS.ByteString
-costRow actorId amount =
-  "{\"cost\":{\"amount\":\"" <> amount <> "\",\"currency\":\"USD\"},\"group\":{\"actor\":{\"type\":\"user_actor\",\"user_id\":\"" <> actorId <> "\"}}}"
+costRow actorId amount = costRowAt actorId amount "2026-12-01T00:00:00Z" "USD"
+
+-- | A cost row of the actor, starting at the given instant, in a currency.
+costRowAt :: BS.ByteString -> BS.ByteString -> BS.ByteString -> BS.ByteString -> BS.ByteString
+costRowAt actorId amount start currency =
+  "{\"cost\":{\"amount\":\"" <> amount <> "\",\"currency\":\"" <> currency <> "\"},\"starting_at\":\"" <> start
+    <> "\",\"ending_at\":\"2026-12-17T10:00:00Z\",\"group\":{\"actor\":{\"type\":\"user_actor\",\"user_id\":\"" <> actorId <> "\"}}}"
 
 console :: [BS.ByteString] -> IO SourceOutcome
 console pages = normalizeConsole at user <$> mapM obj pages
@@ -245,25 +263,46 @@ consoleTests =
             , spendFreshness = FreshnessDelayed
             , spendNotes = []
             }
-  , testCase "rows over several pages add up exactly" $ do
-      o <- console [consolePage (costRow mine "100.000001") "\"2026-12-17T10:00:00Z\"" "true", consolePage (costRow mine "0.999999") "\"2026-12-17T10:00:00Z\"" "false"]
+  , testCase "rows of different ranges over several pages add up exactly" $ do
+      o <- console [consolePage (costRow mine "100.000001") "\"2026-12-17T10:00:00Z\"" "true", consolePage (costRowAt mine "0.999999" "2026-12-02T00:00:00Z" "USD") "\"2026-12-17T10:00:00Z\"" "false"]
       fmap spendAmount (reportedSpend o) @?= Just (Money 1.01 usd)
   , testCase "no export for the period yet: no data, not zero" $ do
       none <- console [consolePage "" "null" "false"]
       before <- console [consolePage "" "\"2026-11-30T23:00:00Z\"" "false"]
       map spendOf [none, before] @?= replicate 2 (Just (Absent (Unknown UnknownNoDataForPeriod)))
-  , testCase "an export after the period start with no rows: a real zero" $ do
+  , testCase "no rows is no data, whatever the refresh instant (a mistyped user id never shows $0)" $ do
       o <- console [consolePage "" "\"2026-12-17T10:00:00Z\"" "false"]
-      fmap spendAmount (reportedSpend o) @?= Just (Money 0 usd)
+      spendOf o @?= Just (Absent (Unknown UnknownNoDataForPeriod))
+  , testCase "a row that starts before the period, or two rows of the same range, fail the result" $ do
+      early <- console [consolePage (costRowAt mine "1" "2026-11-30T23:00:00Z" "USD") "\"2026-12-17T10:00:00Z\"" "false"]
+      twice <- console [consolePage (costRow mine "1") "\"2026-12-17T10:00:00Z\"" "true", consolePage (costRow mine "1") "\"2026-12-17T10:00:00Z\"" "false"]
+      noStart <- console [consolePage ("{\"cost\":{\"amount\":\"1\",\"currency\":\"USD\"},\"group\":{\"actor\":{\"type\":\"user_actor\",\"user_id\":\"" <> mine <> "\"}}}") "\"2026-12-17T10:00:00Z\"" "false"]
+      (early, twice, noStart) @?= (Failed FailError ReasonProtocolError, Failed FailError ReasonProtocolError, Failed FailError ReasonProtocolError)
+  , testCase "an actor of another type that carries the configured id: attribution_mismatch" $ do
+      o <- console [consolePage ("{\"cost\":{\"amount\":\"1\",\"currency\":\"USD\"},\"starting_at\":\"2026-12-01T00:00:00Z\",\"group\":{\"actor\":{\"type\":\"service_account_actor\",\"user_id\":\"" <> mine <> "\"}}}") "\"2026-12-17T10:00:00Z\"" "false"]
+      o @?= Failed FailError ReasonAttributionMismatch
   , testCase "a row of another actor, or with no actor: attribution_mismatch" $
       forM_ [costRow "user_01OTHER" "1", "{\"cost\":{\"amount\":\"1\",\"currency\":\"USD\"},\"group\":{\"actor\":null}}", "{\"cost\":{\"amount\":\"1\",\"currency\":\"USD\"},\"group\":{}}"] $ \r -> do
         o <- console [consolePage (costRow mine "1" <> "," <> r) "\"2026-12-17T10:00:00Z\"" "false"]
         o @?= Failed FailError ReasonAttributionMismatch
-  , testCase "a currency outside the table: unknown; malformed amounts fail" $ do
-      let zar = "{\"cost\":{\"amount\":\"1\",\"currency\":\"ZAR\"},\"group\":{\"actor\":{\"type\":\"user_actor\",\"user_id\":\"" <> mine <> "\"}}}"
-      eur <- console [consolePage zar "\"2026-12-17T10:00:00Z\"" "false"]
-      bad <- console [consolePage (costRow mine "1.0000001") "\"2026-12-17T10:00:00Z\"" "false"]
-      (spendOf eur, bad) @?= (Just (Absent (Unknown UnknownUnsupportedCurrency)), Failed FailError ReasonProtocolError)
+  , testCase "Console cost is USD only: another currency, even one of the table, or a mix, is unsupported" $
+      forM_
+        [ [costRowAt mine "1" "2026-12-01T00:00:00Z" "JPY"]
+        , [costRowAt mine "1" "2026-12-01T00:00:00Z" "EUR"]
+        , [costRow mine "1", costRowAt mine "1" "2026-12-02T00:00:00Z" "EUR"]
+        , [costRowAt mine "1" "2026-12-01T00:00:00Z" "usd"]
+        ]
+        $ \rows -> do
+          o <- console [consolePage (BS.intercalate "," rows) "\"2026-12-17T10:00:00Z\"" "false"]
+          spendOf o @?= Just (Absent (Unknown UnknownUnsupportedCurrency))
+  , testCase "cost amounts: exact to any reasonable precision; numbers, signs and exponents fail" $ do
+      fine <- console [consolePage (costRow mine "1.12345678") "\"2026-12-17T10:00:00Z\"" "false"]
+      fmap spendAmount (reportedSpend fine) @?= Just (Money 0.0112345678 usd)
+      forM_ ["-1", "1e2", "", "1." <> BC.replicate 31 '1'] $ \a -> do
+        o <- console [consolePage (costRow mine a) "\"2026-12-17T10:00:00Z\"" "false"]
+        o @?= Failed FailError ReasonProtocolError
+      n <- console [consolePage ("{\"cost\":{\"amount\":5,\"currency\":\"USD\"},\"starting_at\":\"2026-12-01T00:00:00Z\",\"group\":{\"actor\":{\"type\":\"user_actor\",\"user_id\":\"" <> mine <> "\"}}}") "\"2026-12-17T10:00:00Z\"" "false"]
+      n @?= Failed FailError ReasonProtocolError
   ]
 
 -- ---------------------------------------------------------------------------
@@ -302,8 +341,36 @@ jobTests =
       map (lookup "user_ids[]" . requestQuery) reqs @?= replicate 2 (Just mine)
       map (lookup "period[]" . requestQuery) reqs @?= replicate 2 (Just "monthly")
   , testCase "a sequence that never ends stops at the page bound" $ do
-      (o, reqs) <- runJob AdminEnterprise [ok "{\"data\":[],\"next_page\":\"again\"}"]
+      (o, reqs) <- runJob AdminEnterprise [ok ("{\"data\":[],\"next_page\":\"c" <> BC.pack (show i) <> "\"}") | i <- [1 .. maxPages + 5]]
       (o, length reqs) @?= (Failed FailError ReasonProtocolError, maxPages)
+  , testCase "a cursor equal to the one just sent fails at once" $ do
+      (o, reqs) <- runJob AdminEnterprise [ok "{\"data\":[],\"next_page\":\"again\"}"]
+      (o, length reqs) @?= (Failed FailError ReasonProtocolError, 2)
+  , testCase "an Enterprise page without next_page fails; only an explicit null ends the list" $ do
+      limits <- fixture "spend_limits_monthly.json"
+      let withoutNext = BS.take (BS.length limits - BS.length ",\n  \"next_page\": null\n}\n") limits <> "\n}\n"
+      assertBool "the fixture ends as expected" (",\n  \"next_page\": null\n}\n" `BS.isSuffixOf` limits)
+      (o, _) <- runJob AdminEnterprise [ok withoutNext]
+      o @?= Failed FailError ReasonProtocolError
+  , testCase "a foreign row on the second page: attribution_mismatch, both kinds" $ do
+      let other = "user_01SOMEONEELSE"
+      (e, _) <- runJob AdminEnterprise [ok "{\"data\":[],\"next_page\":\"P2\"}", ok (rowsPage [row other "daily" ""])]
+      let c1 = consolePage (costRow mine "1") "\"2026-12-17T10:00:00Z\"" "true" `withNext` "P2"
+      (c, _) <- runJob AdminConsole [ok c1, ok (consolePage (costRowAt other "1" "2026-12-02T00:00:00Z" "USD") "\"2026-12-17T10:00:00Z\"" "false")]
+      (e, c) @?= (Failed FailError ReasonAttributionMismatch, Failed FailError ReasonAttributionMismatch)
+  , testCase "through the job: the start sent, and an export before it, at the month, leap-February and year boundaries" $
+      forM_
+        [ (utc 2026 12 31 23 59 59, "2026-12-01T00:00:00Z", "2026-11-30T23:00:00Z")
+        , (utc 2027 1 1 0 0 0, "2027-01-01T00:00:00Z", "2026-12-31T23:00:00Z")
+        , (utc 2027 1 1 0 30 0, "2027-01-01T00:00:00Z", "2026-12-31T23:59:59Z")
+        , (utc 2028 2 29 23 59 59, "2028-02-01T00:00:00Z", "2028-01-31T20:00:00Z")
+        , (utc 2028 3 1 0 0 0, "2028-03-01T00:00:00Z", "2028-02-29T23:00:00Z")
+        ]
+        $ \(clock, start, before) -> do
+          (http, seen) <- fakeHttp [ok (consolePage "" ("\"" <> before <> "\"") "false")]
+          o <- jobFetch (adminJob (AdminSeams http (pure clock)) AdminConsole ModeConsole user key)
+          reqs <- readIORef seen
+          (map (lookup "starting_at" . requestQuery) reqs, spendOf o) @?= ([Just start], Just (Absent (Unknown UnknownNoDataForPeriod)))
   , testCase "console: an expired cursor (410) restarts from the first page once" $ do
       p1 <- pure (consolePage (costRow mine "100") "\"2026-12-17T10:00:00Z\"" "true" `withNext` "C1")
       done <- fixture "analytics_cost_month.json"
@@ -321,8 +388,8 @@ jobTests =
   , testCase "HTTP answers and failures, for both kinds; bodies are never shown" $
       forM_ [AdminEnterprise, AdminConsole] $ \kind ->
         forM_
-          [ (Right (Response 401 "CANARY-BODY"), Failed FailAuth ReasonAuthRejected)
-          , (Right (Response 403 "{\"error\":{\"message\":\"needs read:spend_limits CANARY\"}}"), Failed FailAuth ReasonAuthRejected)
+          [ (Right (Response 401 "CANARY-BODY"), Failed FailAuth ReasonAdminKeyRejected)
+          , (Right (Response 403 "{\"error\":{\"message\":\"needs read:spend_limits CANARY\"}}"), Failed FailAuth ReasonAdminKeyRejected)
           , (Right (Response 404 ""), Failed FailError (ReasonHttpStatus 404))
           , (Right (Response 429 ""), Failed FailUnavailable ReasonRateLimited)
           , (Right (Response 503 ""), Failed FailUnavailable (ReasonServerError 503))
@@ -341,7 +408,11 @@ jobTests =
       (o1, _) <- runJob AdminEnterprise [Right (Response 400 (body "organization_type_not_supported"))]
       (o2, _) <- runJob AdminEnterprise [Right (Response 400 (body "Organization_Type_Not_Supported"))]
       (o3, _) <- runJob AdminConsole [Right (Response 400 (body "organization_type_not_supported"))]
+      (o4, _) <- runJob AdminEnterprise [Right (Response 400 "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"organization_type_not_supported\"}}")]
+      (o5, _) <- runJob AdminEnterprise [Right (Response 403 (body "organization_type_not_supported"))]
+      (o6, _) <- runJob AdminEnterprise [Right (Response 404 (body "organization_type_not_supported"))]
       (o1, o2, o3) @?= (Failed FailError ReasonSpendLimitsNotSupported, Failed FailError (ReasonHttpStatus 400), Failed FailError (ReasonHttpStatus 400))
+      (o4, o5, o6) @?= (Failed FailError (ReasonHttpStatus 400), Failed FailAuth ReasonAdminKeyRejected, Failed FailError (ReasonHttpStatus 404))
   , testCase "the cache identity: billing period, and a fingerprint of kind, mode, user and key" $ do
       let ident k m u s = jobIdentity (adminJob (AdminSeams (pure (Http (const (pure (Left HttpNetwork))))) (pure at)) k m u s)
       base <- ident AdminEnterprise ModeAuto user key
@@ -351,6 +422,14 @@ jobTests =
       (base == same, filter (== base) others) @?= (True, [])
       assertBool "the key is not in the identity" (not (any (maybe False (BS.isInfixOf "CANARY" . BC.pack . show)) (base : others)))
       jobTtl (adminJob (AdminSeams (pure (Http (const (pure (Left HttpNetwork))))) (pure at)) AdminConsole ModeAuto user key) @?= billingTtl
+  , testCase "the cache identity is the SHA-256 of the length-prefixed parts (known answers)" $ do
+      let ident k m s' = jobIdentity (adminJob (AdminSeams (pure (Http (const (pure (Left HttpNetwork))))) (pure at)) k m user s')
+      e <- ident AdminEnterprise ModeAuto key
+      c <- ident AdminConsole ModeConsole "sk-ant-admin01-CANARY"
+      (e, c)
+        @?= ( Just "1dc92a74ab534a76ad7b9fbb403475234d25e41d3e9fa60d8e6f1d0ad00786c3"
+            , Just "201ed7b1209c2e8030fee4db3756490084ad5dfa94bb3c492666352dd1d8d855"
+            )
   ]
   where
     withNext page cursor = BS.take (BS.length page - BS.length "\"next_page\":null}") page <> "\"next_page\":\"" <> cursor <> "\"}"

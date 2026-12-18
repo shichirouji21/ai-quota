@@ -57,7 +57,7 @@ allCodes =
     , ReasonTimeout, ReasonProtocolError, ReasonRpcError, ReasonExitStatus 1, ReasonHttpStatus 404
     , ReasonRateLimited, ReasonServerError 500, ReasonNetworkError, ReasonTlsTrustUnavailable
     , ReasonResponseTooLarge, ReasonAttributionMismatch, ReasonBillingUserIdMissing
-    , ReasonBillingKeyNotConfigured, ReasonBillingKeyUnset "K", ReasonBillingKindUndecidable, ReasonSpendLimitsNotSupported
+    , ReasonBillingKeyNotConfigured, ReasonBillingKeyUnset "K", ReasonBillingKindUndecidable, ReasonSpendLimitsNotSupported, ReasonAdminKeyRejected
     , ReasonNoSource, ReasonInternal
     ]
     <> map naReasonCode [NaNoFiveHourLimit, NaNotSubscriptionLogin, NaUsageCreditsDisabled, NaNoCopilotAccess]

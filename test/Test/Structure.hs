@@ -218,8 +218,11 @@ tests =
               , ("src/Nokori/Provider/ClaudeAdmin.hs", "module X where\nx = \"/v1/organizations/spend_limits\"\n")
               , -- the read path itself is allowed (control)
                 ("src/Nokori/Provider/ClaudeAdmin.hs", "module X where\nx = \"/v1/organizations/spend_limits/effective\"\n")
+              , ("src/Nokori/Provider/ClaudeAdmin.hs", "module X where\nx = \"/v1/organizations/spend_limit_increase_requests/r1/approve\"\n")
+              , ("src/Nokori/Provider/ClaudeAdmin.hs", "module X where\nx = \"/deny\"\n")
+              , ("src/Nokori/Provider/ClaudeAdmin.hs", "module X where\nx = \"/v1/organizations/spend_limits/{spend_limit_id}\"\n")
               ]
-        map (length . violations . pure) planted @?= [1, 1, 1, 1, 1, 1, 0, 1, 1, 0]
+        map (length . violations . pure) planted @?= [1, 1, 1, 1, 1, 1, 0, 1, 1, 0, 2, 1, 1]
     , testCase "the HTTP seam's import allowlist and context rule find planted violations (control)" $ do
         seam <- TIO.readFile httpSeam
         let planted =

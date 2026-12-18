@@ -23,6 +23,7 @@ import qualified Data.Aeson as A
 import Data.ByteString (ByteString)
 import qualified Data.ByteString.Char8 as BC
 import Data.Char (isDigit)
+import Data.Containers.ListUtils (nubOrd)
 import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -33,7 +34,7 @@ import Nokori.Config (ClaudeMode, modeKey)
 import Nokori.Coordinator (Job (..), billingTtl)
 import Nokori.Fingerprint (fingerprint)
 import Nokori.Model
-import Nokori.Money (Money (..), parseCurrency)
+import Nokori.Money (Money (..), parseCurrency, usd)
 import Nokori.Provider.Json
 import Nokori.Seam.Http
 import Nokori.Select (AdminKind (..))
@@ -97,13 +98,14 @@ currencyExponent code = lookup code table
       [(c, 2) | c <- ["USD", "EUR", "GBP", "CAD", "AUD", "NZD", "CHF", "SEK", "NOK", "DKK", "SGD", "HKD", "CNY", "INR"]]
         <> [(c, 0) | c <- ["JPY", "KRW"]]
 
--- | A non-negative decimal string with at most the given number of
--- fractional digits, exactly.
-decimalString :: Int -> Text -> Maybe Rational
-decimalString maxFraction t = case T.splitOn "." t of
+-- | A non-negative decimal string, exactly: digits, optionally a point and
+-- more digits, at most 30 on each side (a bound against garbage, not a
+-- schema). Signs, exponents and empty parts are not numbers here.
+decimalString :: Text -> Maybe Rational
+decimalString t = case T.splitOn "." t of
   [whole] | digits whole -> Just (fromInteger (read (T.unpack whole)))
   [whole, frac]
-    | digits whole, digits frac, T.length frac <= maxFraction ->
+    | digits whole, digits frac ->
         Just (fromInteger (read (T.unpack (whole <> frac))) / 10 ^ T.length frac)
   _ -> Nothing
   where
@@ -151,10 +153,11 @@ normalizeEnterprise now userId pages = case rowsOf pages of
     monthly r = case field "currency" r >>= text of
       Just c
         | Just e <- currencyExponent c, Just currency <- parseCurrency c -> do
-            spent <- field "period_to_date_spend" r >>= text >>= decimalString 3
+            spent <- field "period_to_date_spend" r >>= text >>= decimalString
+            -- only an explicit null is unlimited; an absent amount is no answer
             limit <- case field "amount" r of
-              v | isNull v -> Just LimitUnlimited
-              Just (A.String a) -> (\n -> LimitEnforced (Money (n / 10 ^ e) currency) (origin r)) <$> decimalString 0 a
+              Just A.Null -> Just LimitUnlimited
+              Just (A.String a) -> (\n -> LimitEnforced (Money (n / 10 ^ e) currency) (origin r)) <$> decimalString a
               _ -> Nothing
             let notes =
                   [NoteZeroMayBeUnavailable | spent == 0]
@@ -180,20 +183,26 @@ normalizeEnterprise now userId pages = case rowsOf pages of
       _ -> OriginUnrecognized
 
 -- | The cost answer for one actor this month: every row's actor must be
--- that user. Delayed data, as of the export's refresh instant; no export
--- for the period yet means no data, not zero.
+-- that user, every row must lie in the month (its own starting_at no
+-- earlier than the month's start) and no range may come twice. Cost is in
+-- US cents, as documented; any other currency is not converted. Delayed
+-- data, as of the export's refresh instant; no rows, or no export for the
+-- period yet, means no data, never zero.
 normalizeConsole :: UTCTime -> Text -> [Obj] -> SourceOutcome
 normalizeConsole now userId pages = case rowsOf pages of
   Nothing -> protocolError
   Just rows
     | not (all (\r -> userActor userId (object "group" r >>= object "actor")) rows) -> Failed FailError ReasonAttributionMismatch
-    | otherwise -> case refreshed of
-        Nothing -> Answered (snapshotOf now (Absent (Unknown UnknownNoDataForPeriod)))
-        Just at
-          | at < periodStart period -> Answered (snapshotOf now (Absent (Unknown UnknownNoDataForPeriod)))
-          | otherwise -> maybe protocolError (Answered . snapshotOf now) (spend at rows)
+    | otherwise -> case mapM range rows of
+        Nothing -> protocolError
+        Just ranges
+          | any ((< periodStart period) . fst) ranges || length (nubOrd ranges) /= length ranges -> protocolError
+          | otherwise -> case (refreshed, rows) of
+              (Just at', _ : _) | at' >= periodStart period -> maybe protocolError (Answered . snapshotOf now) (spend at' rows)
+              _ -> Answered (snapshotOf now (Absent (Unknown UnknownNoDataForPeriod)))
   where
     period = calendarMonthUtc now
+    range r = (,) <$> (field "starting_at" r >>= text >>= parseInstant) <*> (field "ending_at" r >>= text >>= parseInstant)
     -- the earliest refresh instant of the pages; none if a page has none
     refreshed = do
       ts <- mapM (\o -> field "data_refreshed_at" o >>= text >>= parseInstant) pages
@@ -203,33 +212,26 @@ normalizeConsole now userId pages = case rowsOf pages of
     cost r = do
       c <- object "cost" r
       code <- field "currency" c >>= text
-      amount <- field "amount" c >>= text >>= decimalString 6
+      amount <- field "amount" c >>= text >>= decimalString
       pure (code, amount)
-    spend at rows = do
+    spend at' rows = do
       costs <- mapM cost rows
-      -- the documented currency is always USD; an empty month is a zero of it
-      let codes = case map fst costs of
-            [] -> ["USD"]
-            cs -> cs
-      case codes of
-        (code : rest)
-          | all (== code) rest ->
-              Just $ case (currencyExponent code, parseCurrency code) of
-                (Just e, Just currency) ->
-                  Reported . ValueSpend $
-                    Spend
-                      { spendAmount = Money (sum (map snd costs) / 10 ^ e) currency
-                      , spendSource = SourceConsoleCostAnalytics
-                      , spendSelectedBy = SelectedByConfiguredUserId
-                      , spendScope = ScopePersonal
-                      , spendPeriod = Just period
-                      , spendLimit = LimitUnknown
-                      , spendDataAsOf = at
-                      , spendFreshness = FreshnessDelayed
-                      , spendNotes = []
-                      }
-                _ -> Absent (Unknown UnknownUnsupportedCurrency)
-        _ -> Nothing
+      pure $
+        if all ((== "USD") . fst) costs
+          then
+            Reported . ValueSpend $
+              Spend
+                { spendAmount = Money (sum (map snd costs) / 100) usd
+                , spendSource = SourceConsoleCostAnalytics
+                , spendSelectedBy = SelectedByConfiguredUserId
+                , spendScope = ScopePersonal
+                , spendPeriod = Just period
+                , spendLimit = LimitUnknown
+                , spendDataAsOf = at'
+                , spendFreshness = FreshnessDelayed
+                , spendNotes = []
+                }
+          else Absent (Unknown UnknownUnsupportedCurrency)
 
 -- | How an HTTP failure or an unexpected status reads.
 httpOutcome :: HttpFailure -> SourceOutcome
@@ -242,7 +244,7 @@ httpOutcome = \case
 
 statusOutcome :: AdminKind -> Response -> SourceOutcome
 statusOutcome kind (Response status body)
-  | status == 401 || status == 403 = Failed FailAuth ReasonAuthRejected
+  | status == 401 || status == 403 = Failed FailAuth ReasonAdminKeyRejected
   | status == 429 = Failed FailUnavailable ReasonRateLimited
   | status >= 500 && status <= 599 = Failed FailUnavailable (ReasonServerError status)
   | status == 400, kind == AdminEnterprise, errorCode == Just "organization_type_not_supported" = Failed FailError ReasonSpendLimitsNotSupported
@@ -267,7 +269,10 @@ fetchPages kind http request next = go (kind == AdminConsole) Nothing [] (0 :: I
               Just o -> case next o of
                 Left () -> pure (Left protocolError)
                 Right Nothing -> pure (Right (reverse (o : acc)))
-                Right (Just c) -> go canRestart (Just c) (o : acc) (n + 1)
+                -- a cursor that names the page just read would never end
+                Right (Just c)
+                  | Just c == cursor -> pure (Left protocolError)
+                  | otherwise -> go canRestart (Just c) (o : acc) (n + 1)
             Right (Response 410 _)
               | canRestart, isJust cursor -> go False Nothing [] 0
             Right resp -> pure (Left (statusOutcome kind resp))
@@ -276,7 +281,8 @@ fetchPages kind http request next = go (kind == AdminConsole) Nothing [] (0 :: I
 -- follow.
 cursorOf :: Maybe A.Value -> Either () (Maybe ByteString)
 cursorOf = \case
-  v | isNull v -> Right Nothing
+  -- only an explicit null ends the list; an absent cursor is no answer
+  Just A.Null -> Right Nothing
   Just (A.String t) | not (T.null t), T.length t <= 2048 -> Right (Just (TE.encodeUtf8 t))
   _ -> Left ()
 

@@ -690,6 +690,14 @@ jobTests =
 runProgram :: Fake -> BS.ByteString -> [(String, String)] -> [String] -> IO (Int, BS.ByteString, BS.ByteString)
 runProgram f = runProgramWith f (seamHttp (seams f True))
 
+-- | The program with the fake usage answers for the session, and another
+-- HTTP seam (the real one, against loopback) for every other path.
+runProgramWithAdmin :: Fake -> IO Http -> BS.ByteString -> [(String, String)] -> [String] -> IO (Int, BS.ByteString, BS.ByteString)
+runProgramWithAdmin f adminHttp = runProgramWith f $ do
+  real <- adminHttp
+  fake <- seamHttp (seams f True)
+  pure (Http (\r -> if requestPath r == "/api/oauth/usage" then httpGet fake r else httpGet real r))
+
 -- | The same with another HTTP seam (the real one, against loopback).
 runProgramWith :: Fake -> IO Http -> BS.ByteString -> [(String, String)] -> [String] -> IO (Int, BS.ByteString, BS.ByteString)
 runProgramWith f http config envs args = do
@@ -811,6 +819,25 @@ wiringTests =
       writeIORef (fakeResponse g) (Right (Response 503 ""))
       (_, status2, _) <- runProgram g enterpriseConfig [("SOME_ADMIN_KEY", "sk-ant-api01-x")] ["--statusline", "--no-cache"]
       (status1, status2) @?= ("claude 5h:n/a wk:54% fable:12% spend:-\n", "claude 5h:- wk:- fable:- spend:$314.02/$500.00\n")
+  , testCase "real HTTP failures of an admin request expose neither the key nor the user id" $ do
+      let echo status req = respond status ("{\"error\":{\"message\":\"CANARY " <> req <> "\"}}") req
+      refused <- bracket (socket AF_INET Stream defaultProtocol) close $ \sock -> do
+        bind sock (SockAddrInet 0 (tupleToHostAddress (127, 0, 0, 1)))
+        fromIntegral <$> socketPort sock
+      forM_ [Just (echo 401), Just (echo 400), Just (echo 503), Nothing] $ \handler -> do
+        let withServer act = case handler of
+              Just h -> withRecordingServer h (\port _ reqs -> act port (Just reqs))
+              Nothing -> act refused Nothing
+        withServer $ \port reqs -> do
+          f <- newFake
+          -- the session source answers from the fake; only the admin request goes to loopback
+          let http = newHttpFor defaultHttpLimits (loopback port) Nothing
+              key = "sk-ant-api01-CANARY-ADMIN-KEY"
+          runs <- mapM (\a -> runProgramWithAdmin f http enterpriseConfig [("SOME_ADMIN_KEY", key)] (a <> ["--debug", "--no-cache"])) [[], ["--json"], ["--compact"], ["--statusline"]]
+          case reqs of
+            Just r -> readIORef r >>= \rs -> assertBool "the key and the user id reached the server (control)" (any (\q -> BC.pack key `BS.isInfixOf` q && "user_01SYNTHETICCANARY000001" `BS.isInfixOf` q) rs)
+            Nothing -> pure ()
+          [c | c <- ["CANARY", "user_01SYNTHETIC", "sk-ant"], any (c `BS.isInfixOf`) (concat [[o, e] | (_, o, e) <- runs])] @?= []
   , testCase "a 429 from admin billing: no second request within the billing period" $ do
       f <- newFake
       writeIORef (fakeByPath f) [("/v1/organizations/spend_limits/effective", Right (Response 429 ""))]

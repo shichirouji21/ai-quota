@@ -566,6 +566,7 @@ These appear as `reason.code` of a failed provider, as the `reason` of an
 | `billing_key_not_configured` | admin billing needs `providers.claude.billing.admin_key_env` |
 | `billing_key_unset` | the environment variable named by `admin_key_env` is not set (the message names the variable) |
 | `billing_kind_undecidable` | the key is neither an Enterprise nor a Console key; set `providers.claude.mode` |
+| `admin_key_rejected` | Anthropic rejected the admin key, or it lacks the read scope (`read:spend_limits` for Enterprise spend limits; a Console Admin key or `read:analytics` for cost) |
 | `spend_limits_not_supported` | the organization answered that it has no Enterprise spend limits (for example a Console organization); set `mode = "console"` |
 | `no_source` | no Claude source applies: neither a subscription login nor configured admin billing |
 | `internal_error` | an unexpected internal failure |
