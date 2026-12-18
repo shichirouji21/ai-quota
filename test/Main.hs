@@ -23,6 +23,7 @@ import qualified Test.Structure
 import qualified Test.Stub
 import qualified Test.Time
 import qualified Test.Token
+import qualified Test.Wiring
 
 main :: IO ()
 main = do
@@ -52,6 +53,7 @@ runTests =
       , Test.Copilot.tests
       , Test.Claude.tests
       , Test.Sources.tests
+      , Test.Wiring.tests
       , Test.Http.tests
       , Test.Structure.tests
       , Test.Render.tests

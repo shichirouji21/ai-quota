@@ -118,6 +118,7 @@ test-suite nokori-test
     Test.Support
     Test.Time
     Test.Token
+    Test.Wiring
   build-tool-depends: nokori-meter:nokori
   build-depends:
     , aeson

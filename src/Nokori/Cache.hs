@@ -35,7 +35,8 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Time (NominalDiffTime, UTCTime, diffUTCTime)
-import System.Directory (createDirectory, createDirectoryIfMissing, removeFile, renameFile)
+import System.Directory (createDirectoryIfMissing, removeFile, renameFile)
+import System.Posix.Directory (createDirectory)
 import System.FilePath (isAbsolute, takeDirectory, (</>))
 import System.IO (hClose)
 import System.Posix.Files (fileMode, getSymbolicLinkStatus, isDirectory, setFileMode)
@@ -431,9 +432,11 @@ realCacheFiles dir =
         if not ok
           then pure Nothing
           else do
+            -- an entry that others could have written is not used
+            fileOk <- notWritableByOthers (entryPath src)
             r <- readRegularBounded (entryPath src) maxEntryBytes
             pure $ case r of
-              FileContent b -> decodeEntry b
+              FileContent b | fileOk -> decodeEntry b
               _ -> Nothing
     , saveEntry = \e -> do
         _ <- try (save e) :: IO (Either IOException ())
@@ -444,14 +447,21 @@ realCacheFiles dir =
     usableDirectory = do
       st <- try (getSymbolicLinkStatus dir)
       pure $ case st of
-        Right s -> isDirectory s
+        Right s -> isDirectory s && fileMode s .&. 0o022 == 0
+        Left (_ :: IOException) -> False
+    notWritableByOthers path = do
+      st <- try (getSymbolicLinkStatus path)
+      pure $ case st of
+        Right s -> fileMode s .&. 0o022 == 0
         Left (_ :: IOException) -> False
     save e = do
       st <- try (getSymbolicLinkStatus dir)
       case st of
         Left (_ :: IOException) -> do
           createDirectoryIfMissing True (takeDirectory dir)
-          createDirectory dir
+          -- created with mode 0700 (the umask can only narrow it further),
+          -- then set exactly
+          createDirectory dir 0o700
           setFileMode dir 0o700
         Right s -> do
           unless (isDirectory s) (ioError (userError "cache path is not a directory"))

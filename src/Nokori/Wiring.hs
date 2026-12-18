@@ -3,6 +3,7 @@
 module Nokori.Wiring
   ( globalDeadline
   , realFetch
+  , wiredFetch
   ) where
 
 import Control.Concurrent.MVar (modifyMVar, newMVar)
@@ -15,7 +16,7 @@ import Nokori.Cache (cacheDirectory, realCacheFiles)
 import Nokori.Coordinator (Job, runJobs)
 import Nokori.Seam.Files (realFiles)
 import Nokori.Seam.Http (defaultHttpLimits, loadTrust, newHttp)
-import Nokori.Seam.Process (Registry, defaultStopTimes, realProcesses, stopAll)
+import Nokori.Seam.Process (Processes, Registry, defaultStopTimes, realProcesses, stopAll)
 import Nokori.Sources
 
 -- | Seconds from the program's start until every source is cut; output
@@ -28,6 +29,13 @@ globalDeadline = 20
 realFetch :: Double -> Registry -> Fetch
 realFetch deadline registry cfg noCache providers = do
   environment <- getEnvironment
+  wiredFetch (realProcesses registry defaultStopTimes) environment deadline registry cfg noCache providers
+
+-- | The same with the process seam and the environment given: the
+-- processes must be registered in the registry, which is closed and swept
+-- once the deadline has passed or every source has answered.
+wiredFetch :: Processes -> [(String, String)] -> Double -> Registry -> Fetch
+wiredFetch processes environment deadline registry cfg noCache providers = do
   let env v = lookup v environment
   httpVar <- newMVar Nothing
   let http = modifyMVar httpVar $ \case
@@ -38,7 +46,7 @@ realFetch deadline registry cfg noCache providers = do
           pure (Just h, h)
       seams =
         Seams
-          { seamsProcesses = realProcesses registry defaultStopTimes
+          { seamsProcesses = processes
           , seamsFiles = realFiles
           , seamsHttp = http
           , seamsEnv = env

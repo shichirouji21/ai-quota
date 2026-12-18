@@ -90,6 +90,8 @@ runJobs clock cache deadline jobs = do
                 if f == f' then Just () else Nothing
                 content <- storable outcome
                 Just (Entry (jobSource j) f (fetchedAt done outcome) content)
+          -- the entry is built here, in the worker, not later by the saver
+          _ <- evaluate (length (show entry))
           pure (SourceRun (jobSource j) outcome Fresh (Just (realToFrac (t1 - t0))), entry)
     storable = \case
       Answered s -> Just (StoredAnswer s)

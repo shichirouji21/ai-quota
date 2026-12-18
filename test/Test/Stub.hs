@@ -60,7 +60,7 @@ ghScenarios = ["gh-" <> s | s <- ["ok", "not-logged-in", "401", "403", "404", "5
 -- | Fake app-server scenarios, also selectable by program name; their
 -- record and fixture files then come as the arguments after @--stdio@.
 codexScenarios :: [String]
-codexScenarios = ["codex-" <> s | s <- ["ok", "ok-batched", "rpc-error", "auth-error", "malformed", "oversized", "early-exit", "hang"]]
+codexScenarios = ["codex-" <> s | s <- ["ok", "ok-batched", "rpc-error", "auth-error", "malformed", "oversized", "early-exit", "hang", "hang-group"]]
 
 
 sleepForever :: IO ()

@@ -10,6 +10,7 @@ import Control.Monad (forM_)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
 import Data.Bits ((.&.))
+import Data.List (isPrefixOf)
 import Data.Maybe (isJust, isNothing)
 import Data.Ratio ((%))
 import qualified Data.Text as T
@@ -214,6 +215,22 @@ fileTests =
       let dir = tmp </> "not" </> "yet" </> "nokori-meter"
       saveEntry (realCacheFiles dir) (entry at StoredRateLimited)
       mode dir >>= (@?= 0o700)
+  , testCase "an entry in a directory others can write is not used" $ withSystemTempDirectory "cache" $ \tmp -> do
+      let dir = tmp </> "nokori-meter"
+          files = realCacheFiles dir
+      saveEntry files (entry at StoredRateLimited)
+      fresh <- loadEntry files (entrySource (entry at StoredRateLimited))
+      assertBool "control: a hit at 0700" (isJust fresh)
+      results <- mapM (\m -> setFileMode dir m >> loadEntry files (entrySource (entry at StoredRateLimited))) [0o777, 0o720, 0o702]
+      map isJust results @?= [False, False, False]
+  , testCase "an entry file others can write is not used" $ withSystemTempDirectory "cache" $ \tmp -> do
+      let dir = tmp </> "nokori-meter"
+          files = realCacheFiles dir
+          src = entrySource (entry at StoredRateLimited)
+      saveEntry files (entry at StoredRateLimited)
+      names <- filter (not . ("." `isPrefixOf`)) <$> listDirectory dir
+      results <- mapM (\m -> mapM_ (\n -> setFileMode (dir </> n) m) names >> loadEntry files src) [0o666, 0o620, 0o602, 0o644]
+      map isJust results @?= [False, False, False, True]
   , testCase "a read creates nothing" $ withSystemTempDirectory "cache" $ \tmp -> do
       let dir = tmp </> "nokori-meter"
       loadEntry (realCacheFiles dir) SourceCodexAppServer >>= (@?= Nothing)
