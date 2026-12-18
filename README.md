@@ -274,8 +274,10 @@ For example, a Waybar custom module:
   GitHub's documented billing endpoints are not a substitute: they cover only
   plans bought by the user, report usage without allowance or reset, and
   likely need a token that `gh auth login` does not give.
-- The program was run against the real vendors on macOS only. Linux is
-  verified by the test suites in CI; `x86_64-darwin` is not built.
+- The program was run against the real vendors on macOS (Apple silicon)
+  only. On x86_64 Linux it is built and its test suites run in CI;
+  `aarch64-linux` is exported by the flake but neither built nor tested
+  here; `x86_64-darwin` is not exported.
 - Converted currencies for Enterprise spend: USD, EUR, GBP, CAD, AUD, NZD,
   CHF, SEK, NOK, DKK, SGD, HKD, CNY, INR (two decimals) and JPY, KRW (none).
   Spend in any other currency is shown as `unknown` (`unsupported_currency`).
