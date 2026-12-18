@@ -6,6 +6,7 @@ import Test.Tasty (defaultMain, testGroup)
 import qualified Test.App
 import qualified Test.Cache
 import qualified Test.Claude
+import qualified Test.ClaudeAdmin
 import qualified Test.Cli
 import qualified Test.Codex
 import qualified Test.Config
@@ -52,6 +53,7 @@ runTests =
       , Test.Codex.tests
       , Test.Copilot.tests
       , Test.Claude.tests
+      , Test.ClaudeAdmin.tests
       , Test.Sources.tests
       , Test.Wiring.tests
       , Test.Http.tests

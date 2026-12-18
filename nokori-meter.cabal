@@ -38,6 +38,7 @@ library
     Nokori.Model
     Nokori.Money
     Nokori.Provider.Claude
+    Nokori.Provider.ClaudeAdmin
     Nokori.Provider.Codex
     Nokori.Provider.Copilot
     Nokori.Provider.Json
@@ -100,6 +101,7 @@ test-suite nokori-test
     Test.App
     Test.Cache
     Test.Claude
+    Test.ClaudeAdmin
     Test.Cli
     Test.Codex
     Test.Config

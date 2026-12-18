@@ -1,0 +1,30 @@
+{
+  "data": [
+    {
+      "cost": {
+        "amount": "41280.000000",
+        "currency": "USD",
+        "list_amount": "51600.000000",
+        "requests": 128
+      },
+      "ending_at": "2026-12-17T10:00:00Z",
+      "group": {
+        "actor": {
+          "deleted": false,
+          "email_address": "canary.member@example.com",
+          "name": "CANARY Person Name",
+          "type": "user_actor",
+          "user_id": "user_01SYNTHETICCANARY000001"
+        },
+        "actor_type": null,
+        "api_key_id": null,
+        "model": null,
+        "workspace_id": null
+      },
+      "starting_at": "2026-12-01T00:00:00Z"
+    }
+  ],
+  "data_refreshed_at": "2026-12-17T10:00:00Z",
+  "has_more": false,
+  "next_page": null
+}

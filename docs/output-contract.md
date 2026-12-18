@@ -566,6 +566,7 @@ These appear as `reason.code` of a failed provider, as the `reason` of an
 | `billing_key_not_configured` | admin billing needs `providers.claude.billing.admin_key_env` |
 | `billing_key_unset` | the environment variable named by `admin_key_env` is not set (the message names the variable) |
 | `billing_kind_undecidable` | the key is neither an Enterprise nor a Console key; set `providers.claude.mode` |
+| `spend_limits_not_supported` | the organization answered that it has no Enterprise spend limits (for example a Console organization); set `mode = "console"` |
 | `no_source` | no Claude source applies: neither a subscription login nor configured admin billing |
 | `internal_error` | an unexpected internal failure |
 
@@ -580,6 +581,7 @@ These appear as `reason.code` of a failed provider, as the `reason` of an
 | `unknown` | `not_reported` | the source answered without this metric |
 | `unknown` | `limit_reached` | Codex reports a reached limit and no window data (status line `!!`) |
 | `unknown` | `no_data_for_period` | billing data does not cover the current period yet |
+| `unknown` | `unsupported_currency` | the spend is reported in a currency outside nokori's table (USD, EUR, GBP, CAD, AUD, NZD, CHF, SEK, NOK, DKK, SGD, HKD, CNY, INR with two decimals; JPY and KRW with none) |
 | `unavailable` | a failure reason | see above |
 
 ### Codex limit states (`limit_reached.code`)
@@ -599,7 +601,7 @@ nokori does not know.
 | `limit.state` | `enforced`, `unlimited`, `not_applicable`, `unknown`, `unavailable` |
 | `limit.origin` | `login`, `user`, `seat_tier`, `group`, `organization`, `unrecognized` |
 | `freshness` | `live`, `delayed` (analytics that the provider refreshes with a delay) |
-| `notes` | `zero_may_be_unavailable`: the provider may report zero while the reading is temporarily unavailable |
+| `notes` | `zero_may_be_unavailable`: the provider may report zero while the reading is temporarily unavailable; `limit_auto_raised`: the limit was raised automatically and will be reverted later |
 | `percent_basis` | `enforced_limit`, `informational_budget` |
 | `budget.not_compared_reason` | `enforced_limit`, `period_not_calendar_month`, `currency_not_usd` |
 

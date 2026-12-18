@@ -1,0 +1,22 @@
+{
+  "data": [
+    {
+      "scope": { "type": "user", "user_id": "user_01SYNTHETICCANARY000001" },
+      "actor": {
+        "type": "user_actor",
+        "user_id": "user_01SYNTHETICCANARY000001",
+        "name": "CANARY Person Name",
+        "email_address": "canary.member@example.com",
+        "deleted": false
+      },
+      "amount": "50000",
+      "currency": "USD",
+      "period": "monthly",
+      "source": { "type": "seat_tier", "seat_tier": "CANARY_seat_tier" },
+      "spend_limit_id": "spl_01CANARYSPENDLIMIT00001",
+      "period_to_date_spend": "31402.5",
+      "auto_raise": null
+    }
+  ],
+  "next_page": null
+}

@@ -290,6 +290,8 @@ data Fake = Fake
   , fakeSecretFails :: IORef Bool
   -- ^ the Keychain secret read fails (not "no item")
   , fakeUnreadable :: IORef [FilePath]
+  , fakeByPath :: IORef [(ByteString, Either HttpFailure Response)]
+  -- ^ answers for other paths than the usage request
   }
 
 newFake :: IO Fake
@@ -308,13 +310,17 @@ newFake = do
     <*> newIORef False
     <*> newIORef False
     <*> newIORef []
+    <*> newIORef []
 
 seams :: Fake -> Bool -> ClaudeSeams
 seams f darwin =
   ClaudeSeams
     { seamProcesses = Processes {capture = cap, session = \_ _ _ -> pure (Left SpawnRefused)}
     , seamFiles = Files rd st
-    , seamHttp = pure (Http (\r -> modifyIORef' (fakeRequests f) (<> [r]) >> readIORef (fakeResponse f)))
+    , seamHttp = pure . Http $ \r -> do
+        modifyIORef' (fakeRequests f) (<> [r])
+        byPath <- readIORef (fakeByPath f)
+        maybe (readIORef (fakeResponse f)) pure (lookup (requestPath r) byPath)
     , seamClock = pure at
     , seamDarwin = darwin
     , seamRemoveEnv = ["MY_ADMIN_KEY"]
@@ -712,6 +718,13 @@ runProgramWith f http config envs args = do
   code <- App.run world (map T.pack args)
   (,,) code <$> readIORef out <*> readIORef err
 
+-- | Claude only, Enterprise billing for the synthetic user, key in
+-- SOME_ADMIN_KEY.
+enterpriseConfig :: BS.ByteString
+enterpriseConfig =
+  claudeOnly
+    <> "[providers.claude]\nmode = \"enterprise\"\n[providers.claude.billing]\nadmin_key_env = \"SOME_ADMIN_KEY\"\nuser_id = \"user_01SYNTHETICCANARY000001\"\n"
+
 claudeOnly :: BS.ByteString
 claudeOnly = "[providers.codex]\nenabled = false\n[providers.copilot]\nenabled = false\n"
 
@@ -753,6 +766,58 @@ wiringTests =
       assertBool (BC.unpack out) ("billing_key_unset" `BS.isInfixOf` out && "environment variable MY_ADMIN_KEY is not set" `BS.isInfixOf` out)
       reqs <- readIORef (fakeRequests f)
       map requestPath reqs @?= ["/api/oauth/usage"]
+  , testCase "enterprise spend through the whole program: every format, and no canary leaves" $ do
+      f <- newFake
+      limits <- BS.readFile "test/fixtures/claude/spend_limits_monthly.json"
+      writeIORef (fakeByPath f) [("/v1/organizations/spend_limits/effective", Right (Response 200 limits))]
+      let envs = [("SOME_ADMIN_KEY", "sk-ant-api01-CANARY-ADMIN-KEY")]
+      runs <- mapM (runProgram f enterpriseConfig envs . (<> ["--debug"])) [[], ["--json"], ["--compact"], ["--statusline"]]
+      mapM_ (\(code, _, _) -> code @?= 0) runs
+      let (_, status, _) = runs !! 3
+      status @?= "claude 5h:n/a wk:54% fable:12% spend:$314.02/$500.00\n"
+      reqs <- readIORef (fakeRequests f)
+      let admin = [r | r <- reqs, requestPath r == "/v1/organizations/spend_limits/effective"]
+      assertBool "the spend limits were asked (control)" (not (null admin))
+      assertBool "with the key and the user filter" (all (\r -> lookup "x-api-key" (requestHeaders r) == Just "sk-ant-api01-CANARY-ADMIN-KEY" && lookup "user_ids[]" (requestQuery r) == Just "user_01SYNTHETICCANARY000001") admin)
+      entries <- readIORef (fakeEntries f)
+      assertBool "the admin answer was cached" (isJust (lookup SourceClaudeEnterprise entries))
+      let canaries = ["CANARY", "canary", "user_01SYNTHETIC", "sk-ant", "spl_01"]
+      -- every canary was in what the sources received
+      [c | c <- canaries, c `BS.isInfixOf` (limits <> "sk-ant-api01-CANARY-ADMIN-KEY")] @?= canaries
+      [c | c <- canaries, any (c `BS.isInfixOf`) (concat [[o, e] | (_, o, e) <- runs] <> map (encodeEntry . snd) entries)] @?= []
+  , testCase "console spend through the whole program: delayed data against the informational budget" $ do
+      f <- newFake
+      cost <- BS.readFile "test/fixtures/claude/analytics_cost_month.json"
+      writeIORef (fakeByPath f) [("/v1/organizations/analytics/cost", Right (Response 200 cost))]
+      let cfg = claudeOnly <> "[providers.claude]\nmode = \"console\"\n[providers.claude.billing]\nadmin_key_env = \"SOME_ADMIN_KEY\"\nuser_id = \"user_01SYNTHETICCANARY000001\"\nmonthly_budget_usd = \"500.00\"\n"
+      (code, status, _) <- runProgram f cfg [("SOME_ADMIN_KEY", "sk-ant-admin01-CANARY")] ["--statusline"]
+      (_, json, _) <- runProgram f cfg [("SOME_ADMIN_KEY", "sk-ant-admin01-CANARY")] ["--json", "--no-cache"]
+      (code, status) @?= (0, "claude 5h:n/a wk:54% fable:12% spend:$412.80/~$500.00\n")
+      assertBool (BC.unpack json) (all (`BS.isInfixOf` json) ["\"source\": \"console_cost_analytics\"", "\"freshness\": \"delayed\"", "\"data_as_of\": \"2026-12-17T10:00:00Z\"", "\"selected_by\": \"configured_user_id\""])
+      reqs <- readIORef (fakeRequests f)
+      [lookup "starting_at" (requestQuery r) | r <- reqs, requestPath r == "/v1/organizations/analytics/cost"] @?= [Just "2026-12-01T00:00:00Z", Just "2026-12-01T00:00:00Z"]
+      entries <- readIORef (fakeEntries f)
+      (_, human, herr) <- runProgram f cfg [("SOME_ADMIN_KEY", "sk-ant-admin01-CANARY")] ["--debug"]
+      let canaries = ["CANARY", "canary", "user_01SYNTHETIC", "sk-ant"]
+      [c | c <- canaries, c `BS.isInfixOf` (cost <> "sk-ant-admin01-CANARY")] @?= canaries
+      [c | c <- canaries, any (c `BS.isInfixOf`) ([status, json, human, herr] <> map (encodeEntry . snd) entries)] @?= []
+  , testCase "the two Claude sources are independent: a failing admin source leaves the windows, and the reverse" $ do
+      f <- newFake
+      writeIORef (fakeByPath f) [("/v1/organizations/spend_limits/effective", Right (Response 503 ""))]
+      (_, status1, _) <- runProgram f enterpriseConfig [("SOME_ADMIN_KEY", "sk-ant-api01-x")] ["--statusline", "--no-cache"]
+      g <- newFake
+      limits <- BS.readFile "test/fixtures/claude/spend_limits_monthly.json"
+      writeIORef (fakeByPath g) [("/v1/organizations/spend_limits/effective", Right (Response 200 limits))]
+      writeIORef (fakeResponse g) (Right (Response 503 ""))
+      (_, status2, _) <- runProgram g enterpriseConfig [("SOME_ADMIN_KEY", "sk-ant-api01-x")] ["--statusline", "--no-cache"]
+      (status1, status2) @?= ("claude 5h:n/a wk:54% fable:12% spend:-\n", "claude 5h:- wk:- fable:- spend:$314.02/$500.00\n")
+  , testCase "a 429 from admin billing: no second request within the billing period" $ do
+      f <- newFake
+      writeIORef (fakeByPath f) [("/v1/organizations/spend_limits/effective", Right (Response 429 ""))]
+      _ <- runProgram f enterpriseConfig [("SOME_ADMIN_KEY", "sk-ant-api01-x")] ["--statusline"]
+      _ <- runProgram f enterpriseConfig [("SOME_ADMIN_KEY", "sk-ant-api01-x")] ["--statusline"]
+      reqs <- readIORef (fakeRequests f)
+      length [r | r <- reqs, requestPath r == "/v1/organizations/spend_limits/effective"] @?= 1
   , testCase "only admin spend wanted: the session source is not started" $ do
       f <- newFake
       let cfg = claudeOnly <> "[providers.claude]\nmode = \"console\"\nfive_hour = false\nweekly = false\nfable_weekly = false\nother_weekly = false\n[providers.claude.billing]\nadmin_key_env = \"MY_ADMIN_KEY\"\n"

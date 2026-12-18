@@ -1,0 +1,42 @@
+{
+  "data": [
+    {
+      "scope": { "type": "user", "user_id": "user_01SYNTHETICCANARY000001" },
+      "actor": { "type": "user_actor", "user_id": "user_01SYNTHETICCANARY000001", "name": null, "email_address": null, "deleted": false },
+      "amount": "2000",
+      "currency": "USD",
+      "period": "daily",
+      "source": { "type": "user", "user_id": "user_01SYNTHETICCANARY000001" },
+      "spend_limit_id": "spl_01CANARYDAILY0000000001",
+      "period_to_date_spend": "1250.125",
+      "auto_raise": null
+    },
+    {
+      "scope": { "type": "user", "user_id": "user_01SYNTHETICCANARY000001" },
+      "actor": { "type": "user_actor", "user_id": "user_01SYNTHETICCANARY000001", "name": null, "email_address": null, "deleted": false },
+      "amount": null,
+      "currency": "USD",
+      "period": "weekly",
+      "source": { "type": "organization" },
+      "spend_limit_id": "spl_01CANARYWEEKLY000000001",
+      "period_to_date_spend": "9000",
+      "auto_raise": null
+    },
+    {
+      "scope": { "type": "user", "user_id": "user_01SYNTHETICCANARY000001" },
+      "actor": { "type": "user_actor", "user_id": "user_01SYNTHETICCANARY000001", "name": null, "email_address": null, "deleted": false },
+      "amount": "100000",
+      "currency": "USD",
+      "period": "monthly",
+      "source": { "type": "user", "user_id": "user_01SYNTHETICCANARY000001" },
+      "spend_limit_id": "spl_01CANARYMONTHLY00000001",
+      "period_to_date_spend": "41280.125",
+      "auto_raise": {
+        "expires_at": "2027-01-01T00:00:00Z",
+        "reverts_to": { "type": "amount", "amount": "50000" },
+        "spend_limit_increase_request_id": "slir_01CANARYREQUEST00000001"
+      }
+    }
+  ],
+  "next_page": null
+}

@@ -156,6 +156,7 @@ data Reason
   | ReasonBillingKeyNotConfigured
   | ReasonBillingKeyUnset !Text
   | ReasonBillingKindUndecidable
+  | ReasonSpendLimitsNotSupported
   | ReasonNoSource
   | ReasonInternal
   deriving stock (Eq, Show)
@@ -184,6 +185,7 @@ reasonCode = \case
   ReasonBillingKeyNotConfigured -> "billing_key_not_configured"
   ReasonBillingKeyUnset _ -> "billing_key_unset"
   ReasonBillingKindUndecidable -> "billing_kind_undecidable"
+  ReasonSpendLimitsNotSupported -> "spend_limits_not_supported"
   ReasonNoSource -> "no_source"
   ReasonInternal -> "internal_error"
 
@@ -212,6 +214,8 @@ reasonMessage = \case
   ReasonBillingKeyUnset var -> "environment variable " <> var <> " is not set"
   ReasonBillingKindUndecidable ->
     "cannot tell an Enterprise key from a Console key; set providers.claude.mode"
+  ReasonSpendLimitsNotSupported ->
+    "this organization has no Enterprise spend limits; for a Console organization set mode = \"console\""
   ReasonNoSource ->
     "no Claude source applies: log in to Claude Code with a subscription, or configure admin billing"
   ReasonInternal -> "internal error"
@@ -262,6 +266,7 @@ data UnknownReason
   = UnknownNotReported
   | UnknownLimitReached !ReachedType
   | UnknownNoDataForPeriod
+  | UnknownUnsupportedCurrency
   deriving stock (Eq, Show)
 
 unknownReasonCode :: UnknownReason -> Text
@@ -269,12 +274,14 @@ unknownReasonCode = \case
   UnknownNotReported -> "not_reported"
   UnknownLimitReached _ -> "limit_reached"
   UnknownNoDataForPeriod -> "no_data_for_period"
+  UnknownUnsupportedCurrency -> "unsupported_currency"
 
 unknownReasonMessage :: UnknownReason -> Text
 unknownReasonMessage = \case
   UnknownNotReported -> "not reported"
   UnknownLimitReached r -> "limit reached: " <> reachedTypeMessage r
   UnknownNoDataForPeriod -> "no data reported for this period yet"
+  UnknownUnsupportedCurrency -> "reported in a currency nokori does not convert"
 
 -- | Codex's limit-reached states, a closed set.
 data ReachedType
@@ -524,15 +531,18 @@ freshnessKey = \case
   FreshnessLive -> "live"
   FreshnessDelayed -> "delayed"
 
-data SpendNote = NoteZeroMayBeUnavailable
+data SpendNote = NoteZeroMayBeUnavailable | NoteLimitAutoRaised
   deriving stock (Eq, Show)
 
 spendNoteCode :: SpendNote -> Text
-spendNoteCode NoteZeroMayBeUnavailable = "zero_may_be_unavailable"
+spendNoteCode = \case
+  NoteZeroMayBeUnavailable -> "zero_may_be_unavailable"
+  NoteLimitAutoRaised -> "limit_auto_raised"
 
 spendNoteMessage :: SpendNote -> Text
-spendNoteMessage NoteZeroMayBeUnavailable =
-  "the provider may report zero while the reading is temporarily unavailable"
+spendNoteMessage = \case
+  NoteZeroMayBeUnavailable -> "the provider may report zero while the reading is temporarily unavailable"
+  NoteLimitAutoRaised -> "the limit was raised automatically and will be reverted later"
 
 -- ---------------------------------------------------------------------------
 -- Sources

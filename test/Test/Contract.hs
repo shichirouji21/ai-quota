@@ -57,11 +57,11 @@ allCodes =
     , ReasonTimeout, ReasonProtocolError, ReasonRpcError, ReasonExitStatus 1, ReasonHttpStatus 404
     , ReasonRateLimited, ReasonServerError 500, ReasonNetworkError, ReasonTlsTrustUnavailable
     , ReasonResponseTooLarge, ReasonAttributionMismatch, ReasonBillingUserIdMissing
-    , ReasonBillingKeyNotConfigured, ReasonBillingKeyUnset "K", ReasonBillingKindUndecidable
+    , ReasonBillingKeyNotConfigured, ReasonBillingKeyUnset "K", ReasonBillingKindUndecidable, ReasonSpendLimitsNotSupported
     , ReasonNoSource, ReasonInternal
     ]
     <> map naReasonCode [NaNoFiveHourLimit, NaNotSubscriptionLogin, NaUsageCreditsDisabled, NaNoCopilotAccess]
-    <> map unknownReasonCode [UnknownNotReported, UnknownLimitReached ReachedRateLimit, UnknownNoDataForPeriod]
+    <> map unknownReasonCode [UnknownNotReported, UnknownLimitReached ReachedRateLimit, UnknownNoDataForPeriod, UnknownUnsupportedCurrency]
     <> map reachedTypeCode
       [ReachedRateLimit, ReachedOwnerCreditsDepleted, ReachedMemberCreditsDepleted, ReachedOwnerUsageLimit, ReachedMemberUsageLimit, ReachedUnrecognized]
     <> map limitStateKey [LimitEnforced (Money 1 usd) OriginUser, LimitUnlimited, LimitNotApplicable, LimitUnknown, LimitUnavailable ReasonTimeout]

@@ -299,7 +299,7 @@ stateP = A.withObject "state" $ \o -> do
           <*> (o .: "limit" >>= limitP)
           <*> (o .: "data_as_of" >>= instantP)
           <*> (o .: "freshness" >>= enumP freshnessTable)
-          <*> (o .: "notes" >>= mapM (enumP [(spendNoteCode NoteZeroMayBeUnavailable, NoteZeroMayBeUnavailable)]))
+          <*> (o .: "notes" >>= mapM (enumP [(spendNoteCode n, n) | n <- [NoteZeroMayBeUnavailable, NoteLimitAutoRaised]]))
     _ -> fail "state"
   where
     periodP = A.withObject "period" $ \p -> Period CalendarMonthUtc <$> (p .: "start" >>= instantP) <*> (p .: "end" >>= instantP)
@@ -325,7 +325,7 @@ absenceP = A.withObject "absence" $ \o -> do
       code <- o .: "code"
       case (code :: Text) of
         "limit_reached" -> Unknown . UnknownLimitReached <$> (o .: "reached" >>= enumP reachedTable)
-        _ -> Unknown <$> enumP [(unknownReasonCode r, r) | r <- [UnknownNotReported, UnknownNoDataForPeriod]] code
+        _ -> Unknown <$> enumP [(unknownReasonCode r, r) | r <- [UnknownNotReported, UnknownNoDataForPeriod, UnknownUnsupportedCurrency]] code
     "unavailable" -> Unavailable <$> (o .: "reason" >>= reasonP)
     _ -> fail "absence"
 
@@ -343,7 +343,7 @@ reasonP = A.withObject "reason" $ \o -> do
       [ ReasonNotInstalled, ReasonStartFailed, ReasonNotLoggedIn, ReasonAuthRejected, ReasonCredentialExpired, ReasonCredentialUnavailable
       , ReasonIdentityUnknown, ReasonTimeout, ReasonProtocolError, ReasonRpcError
       , ReasonRateLimited, ReasonNetworkError, ReasonTlsTrustUnavailable, ReasonResponseTooLarge, ReasonAttributionMismatch
-      , ReasonBillingUserIdMissing, ReasonBillingKeyNotConfigured, ReasonBillingKindUndecidable, ReasonNoSource, ReasonInternal
+      , ReasonBillingUserIdMissing, ReasonBillingKeyNotConfigured, ReasonBillingKindUndecidable, ReasonSpendLimitsNotSupported, ReasonNoSource, ReasonInternal
       ]
 
 enumP :: [(Text, a)] -> Text -> A.Parser a

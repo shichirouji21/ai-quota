@@ -89,7 +89,7 @@ genReason =
         [ ReasonNotInstalled, ReasonStartFailed, ReasonNotLoggedIn, ReasonAuthRejected, ReasonCredentialExpired, ReasonCredentialUnavailable
         , ReasonIdentityUnknown, ReasonTimeout, ReasonProtocolError, ReasonRpcError
         , ReasonRateLimited, ReasonNetworkError, ReasonTlsTrustUnavailable, ReasonResponseTooLarge, ReasonAttributionMismatch
-        , ReasonBillingUserIdMissing, ReasonBillingKeyNotConfigured, ReasonBillingKindUndecidable, ReasonNoSource, ReasonInternal
+        , ReasonBillingUserIdMissing, ReasonBillingKeyNotConfigured, ReasonBillingKindUndecidable, ReasonSpendLimitsNotSupported, ReasonNoSource, ReasonInternal
         ]
     , ReasonExitStatus <$> arbitrary
     , ReasonHttpStatus <$> arbitrary
@@ -104,7 +104,7 @@ genAbsence :: Gen Absence
 genAbsence =
   oneof
     [ NotApplicable <$> elements [NaNoFiveHourLimit, NaNotSubscriptionLogin, NaUsageCreditsDisabled, NaNoCopilotAccess]
-    , Unknown <$> oneof [elements [UnknownNotReported, UnknownNoDataForPeriod], UnknownLimitReached <$> genReached]
+    , Unknown <$> oneof [elements [UnknownNotReported, UnknownNoDataForPeriod, UnknownUnsupportedCurrency], UnknownLimitReached <$> genReached]
     , Unavailable <$> genReason
     ]
 
@@ -126,7 +126,7 @@ genSpend =
       ]
     <*> genTime
     <*> elements [FreshnessLive, FreshnessDelayed]
-    <*> elements [[], [NoteZeroMayBeUnavailable]]
+    <*> elements [[], [NoteZeroMayBeUnavailable], [NoteLimitAutoRaised], [NoteZeroMayBeUnavailable, NoteLimitAutoRaised]]
 
 genState :: Gen MetricState
 genState =

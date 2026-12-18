@@ -21,6 +21,7 @@ import Nokori.Coordinator (Job (..), sessionTtl)
 import Nokori.Fingerprint (fingerprint)
 import Nokori.Model
 import Nokori.Provider.Claude
+import Nokori.Provider.ClaudeAdmin (AdminSeams (..), adminJob)
 import Nokori.Provider.Codex (fetchCodex)
 import Nokori.Provider.Copilot (fetchCopilot)
 import Nokori.Seam.Files
@@ -112,9 +113,10 @@ buildJobs seams cfg = mapM (\p -> (,) p <$> jobsFor p)
             else pure []
         let admin = case plan of
               SpendAdminNotContactable kind why -> [Job (adminSource kind) sessionTtl (pure Nothing) (pure (NotContactable why))]
-              -- Admin billing (Enterprise spend limits, Console cost
-              -- analytics) arrives with the billing part of this work.
-              SpendFromAdmin kind _ _ -> [Job (adminSource (Just kind)) sessionTtl (pure Nothing) (pure (Failed FailError ReasonInternal))]
+              SpendFromAdmin kind var uid -> case nonEmpty env (T.unpack var) of
+                Just key -> [adminJob (AdminSeams (seamsHttp seams) (seamsClock seams)) kind (claudeMode claude) uid (BC.pack key)]
+                -- the plan saw the variable set; read again, it is not
+                Nothing -> [Job (adminSource (Just kind)) sessionTtl (pure Nothing) (pure (NotContactable (ReasonBillingKeyUnset var)))]
               _ -> []
         pure (session <> admin)
     adminSource = \case
