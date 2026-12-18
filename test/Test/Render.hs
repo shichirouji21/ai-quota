@@ -302,7 +302,10 @@ jsonTests =
 
 humanTests :: [TestTree]
 humanTests =
-  [ testCase "heading names Nokori Meter" $
+  [ testCase "unlimited quotas are left out of human and compact output" $ do
+      assertBool "human" (not ("chat" `T.isInfixOf` renderHuman (renderEnv False) [copilotReport]))
+      assertBool "compact" (not ("chat" `T.isInfixOf` renderCompact (renderEnv False) [copilotReport]))
+  , testCase "heading names Nokori Meter" $
       take 1 (T.lines (renderHuman (renderEnv False) [codexReport])) @?= ["NOKORI METER"]
   , testCase "a failed provider shows its fixed reason" $
       renderHuman (renderEnv False) [failedReport Codex SourceCodexAppServer FailUnavailable ReasonNotInstalled]

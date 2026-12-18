@@ -79,7 +79,8 @@ zone set to UTC.
 ## Human output (default)
 
 One section per provider: a row per metric with a bar, the used percentage
-and the reset time, then the plan and other provider facts. Fable's weekly
+and the reset time, then the plan and other provider facts. Unlimited quotas
+are listed only in JSON. Fable's weekly
 window is a limit inside the weekly allowance, never an amount on top of it.
 Spend shows the amount, the provider's limit or the informational budget,
 the billing period, the source, how old the data is, and the scope caveat
@@ -96,7 +97,6 @@ Codex
 
 Copilot
   premium_interactions █░░░░░░░░░   12.3% used  123 / 1000  reset 00:00 (in 14d 12h)
-  chat                 unlimited
   plan                 business
 
 Claude
@@ -135,7 +135,7 @@ A failed provider shows its status, nokori's message and the reason code:
 ## Compact output (`--compact`)
 
 One line per provider; the time left of the shortest window ends the line.
-Unlimited quotas are left out, as in the default view.
+Unlimited quotas are left out, as in the default view and the status line.
 
 <!-- example: compact -->
 ```text
@@ -459,6 +459,8 @@ its outcome, cache use and time taken. Only codes and numbers appear.
 | 0 | at least one requested provider is `ok`; also `--help` and `--version` |
 | 1 | no requested provider is `ok`, or an unexpected internal error (`nokori: internal error`) |
 | 2 | usage error: invalid arguments; an unreadable, malformed or invalid configuration file; `--provider` naming a disabled provider; a configuration that enables no provider; an enabled provider with every metric switched off |
+
+An interrupt (Ctrl-C) ends `nokori` by the signal, without a message.
 
 On a usage error nothing is written to stdout and no provider is contacted.
 Each problem is one line on stderr naming the file (with the home directory

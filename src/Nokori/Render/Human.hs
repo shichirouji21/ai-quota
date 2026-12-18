@@ -42,7 +42,11 @@ section env r =
     st -> ["  " <> statusKey st <> ": " <> failureText r]
   where
     p = reportProvider r
-    metricRows = [(humanLabel m st, m, st) | (m, st) <- reportMetrics r]
+    -- unlimited quotas are listed in JSON only
+    metricRows = [(humanLabel m st, m, st) | (m, st) <- reportMetrics r, not (unlimited st)]
+    unlimited = \case
+      Reported (ValueQuota q) -> quotaAmount q == QuotaUnlimited
+      _ -> False
     extraRows =
       maybe [] (\pl -> [("plan", pl)]) (reportPlan r)
         <> mapMaybe noteRow (reportNotes r)
@@ -74,7 +78,7 @@ metricLines env p label indent m st budget = case st of
        <> leftPad 5 (percentText 1 (windowUsed w)) <> "% used  reset " <> resetText env (windowResetAt w))
       : [indent <> "a limit inside the weekly allowance, not in addition to it" | isFable m]
   Reported (ValueQuota q) -> case quotaAmount q of
-    QuotaUnlimited -> ["  " <> label <> "unlimited"]
+    QuotaUnlimited -> []
     QuotaLimited used lim _ remPct ->
       let usedPct = mkPercent (100 - percentValue remPct)
           reset = case quotaResetAt q of

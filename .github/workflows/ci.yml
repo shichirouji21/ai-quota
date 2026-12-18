@@ -48,4 +48,4 @@ jobs:
       - name: Development test suite
         run: |
           export CABAL_DIR="$RUNNER_TEMP/cabal"
-          nix develop -c cabal test all --test-show-details=direct
+          nix develop -c cabal test all --offline --test-show-details=direct

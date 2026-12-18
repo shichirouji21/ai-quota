@@ -61,12 +61,14 @@ readConfigFile path = do
 -- | The local zone: @TZ@ when set (an empty value is UTC; a zone name is
 -- looked up under @TZDIR@ or @/usr/share/zoneinfo@, then in the zone
 -- database built into the program; an absolute path is read as a zone
--- file), otherwise @/etc/localtime@; UTC when nothing can be read.
+-- file). When @TZ@ is unset or names no zone that can be read, the
+-- system zone @/etc/localtime@; UTC when that cannot be read either.
 loadLocalZone :: IO TZ
 loadLocalZone = do
   tzVar <- lookupEnv "TZ"
-  case tzVar of
-    Just "" -> pure utcTZ
+  fromVar <- case tzVar of
+    Nothing -> pure Nothing
+    Just "" -> pure (Just utcTZ)
     Just v -> do
       let name = dropWhile (== ':') v
       fromFile <- case name of
@@ -77,8 +79,11 @@ loadLocalZone = do
               loadFile (dir </> name)
           | otherwise -> pure Nothing
       pure $ case fromFile of
-        Just z -> z
-        Nothing -> if zoneNameOk name then maybe utcTZ id (tzByName (BC.pack name)) else utcTZ
+        Just z -> Just z
+        Nothing | zoneNameOk name -> tzByName (BC.pack name)
+        Nothing -> Nothing
+  case fromVar of
+    Just z -> pure z
     Nothing -> maybe utcTZ id <$> loadFile "/etc/localtime"
   where
     loadFile f = do

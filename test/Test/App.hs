@@ -2,6 +2,7 @@
 -- configuration, selection, output and exit status end to end.
 module Test.App (tests) where
 
+import Control.Exception (AsyncException (UserInterrupt), throwIO, try)
 import qualified Data.ByteString.Char8 as BC
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.Text (Text)
@@ -126,6 +127,20 @@ tests =
         code <- run world []
         err <- readIORef ref
         (code, err) @?= (1, "nokori: internal error\n")
+    , testCase "an asynchronous exception passes through the catch-all" $ do
+        let world =
+              World
+                { worldEnv = \_ -> pure Nothing
+                , worldReadConfig = \_ -> pure ConfigMissing
+                , worldNow = pure at
+                , worldZone = pure utcZone
+                , worldStdoutIsTerminal = pure False
+                , worldOut = \_ -> pure ()
+                , worldErr = \_ -> pure ()
+                , worldFetch = \_ _ _ -> throwIO UserInterrupt
+                }
+        r <- try (run world [])
+        r @?= Left UserInterrupt
     , testGroup
         "configuration path"
         [ testCase "XDG_CONFIG_HOME when absolute" $ configPath (Just "/x") (Just "/h") @?= Just "/x/nokori-meter/config.toml"

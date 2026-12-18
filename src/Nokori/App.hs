@@ -10,7 +10,7 @@ module Nokori.App
   , displayPath
   ) where
 
-import Control.Exception (SomeException, try)
+import Control.Exception (SomeAsyncException, SomeException, fromException, throwIO, try)
 import qualified Data.Text as T
 import Data.Text (Text)
 import Data.Time (UTCTime)
@@ -50,15 +50,18 @@ data World = World
   }
 
 -- | Run with the given arguments; the result is the exit status. One
--- catch-all turns any unexpected failure into a fixed message and 1.
+-- catch-all turns any unexpected synchronous failure into a fixed message
+-- and 1. Asynchronous exceptions (Ctrl-C, a deadline) pass through.
 run :: World -> [Text] -> IO Int
 run world args = do
   result <- try (runChecked world args)
   case result of
     Right code -> pure code
-    Left (_ :: SomeException) -> do
-      _ <- try (worldErr world "nokori: internal error\n") :: IO (Either SomeException ())
-      pure 1
+    Left (e :: SomeException)
+      | Just (_ :: SomeAsyncException) <- fromException e -> throwIO e
+      | otherwise -> do
+          _ <- try (worldErr world "nokori: internal error\n") :: IO (Either SomeException ())
+          pure 1
 
 runChecked :: World -> [Text] -> IO Int
 runChecked world args = case parseArgs args of
