@@ -53,7 +53,7 @@ allCodes :: [Text]
 allCodes =
   map reasonCode
     [ ReasonNotInstalled, ReasonStartFailed, ReasonNotLoggedIn, ReasonAuthRejected, ReasonCredentialExpired
-    , ReasonCredentialUnavailable, ReasonKeychainConfigDirUnsupported, ReasonIdentityUnknown
+    , ReasonCredentialUnavailable, ReasonIdentityUnknown
     , ReasonTimeout, ReasonProtocolError, ReasonRpcError, ReasonExitStatus 1, ReasonHttpStatus 404
     , ReasonRateLimited, ReasonServerError 500, ReasonNetworkError, ReasonTlsTrustUnavailable
     , ReasonResponseTooLarge, ReasonAttributionMismatch, ReasonBillingUserIdMissing

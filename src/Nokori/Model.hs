@@ -140,7 +140,6 @@ data Reason
   | ReasonAuthRejected
   | ReasonCredentialExpired
   | ReasonCredentialUnavailable
-  | ReasonKeychainConfigDirUnsupported
   | ReasonIdentityUnknown
   | ReasonTimeout
   | ReasonProtocolError
@@ -169,7 +168,6 @@ reasonCode = \case
   ReasonAuthRejected -> "auth_rejected"
   ReasonCredentialExpired -> "credential_expired"
   ReasonCredentialUnavailable -> "credential_unavailable"
-  ReasonKeychainConfigDirUnsupported -> "keychain_config_dir_unsupported"
   ReasonIdentityUnknown -> "identity_unknown"
   ReasonTimeout -> "timeout"
   ReasonProtocolError -> "protocol_error"
@@ -197,8 +195,6 @@ reasonMessage = \case
   ReasonAuthRejected -> "the vendor rejected the stored login; log in again with the vendor's tool"
   ReasonCredentialExpired -> "the stored Claude Code login has expired; open Claude Code to renew it"
   ReasonCredentialUnavailable -> "the stored login could not be read"
-  ReasonKeychainConfigDirUnsupported ->
-    "Keychain logins are not supported while CLAUDE_CONFIG_DIR is set"
   ReasonIdentityUnknown -> "cannot determine the active Claude Code identity"
   ReasonTimeout -> "no answer before the deadline"
   ReasonProtocolError -> "unexpected answer from the vendor"

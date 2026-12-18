@@ -51,12 +51,17 @@ zone set to UTC.
 | `claude.other_weekly.<slug>` | `providers.claude.other_weekly` | `<slug>` |
 | `claude.spend` | `providers.claude.spend` | `spend`, or `spend?` when the personal scope is not verified |
 
-  A `<slug>` is made from the provider's own name for the quota or window:
+  A `<slug>` is made from the provider's own name for the quota or window
+  (for Claude, the scope key of the limit):
   ASCII letters are lower-cased, digits are kept, every other character
   becomes `_`, runs of `_` collapse, leading and trailing `_` are dropped,
   the result is cut to 32 characters, and an empty result becomes
-  `unnamed`. A slug that equals a fixed status-line label of the same
-  provider is prefixed with `other_` in the status line.
+  `unnamed`; when two names give the same slug, the later ones get `_2`,
+  `_3`, ... in key order. A slug that equals a fixed status-line label of
+  the same provider is prefixed with `other_` in the status line. A
+  derived Copilot quota's `name` (JSON, human and compact output) is its
+  slug, for example `code_review`; a derived Claude window is named
+  `weekly (<label>)`.
 
 - Numbers: percentages are clamped to 0–100. Displayed numbers are rounded
   half to even: human output shows one decimal, compact output and the
@@ -72,9 +77,12 @@ zone set to UTC.
   stdout is a terminal and `TERM` is not `dumb`, and ASCII bars
   (`[###-------]`) otherwise; compact output separates items with ` · `.
 - Text from providers never reaches the output. Labels taken from a
-  provider appear only when they are short tokens of ASCII letters, digits,
-  space, `.` and `-`; failures are shown as reason codes and nokori's own
-  fixed messages.
+  provider (Claude's plan and model display names, Copilot's plan) appear
+  only when they are short tokens of ASCII letters, digits, space, `.` and
+  `-` (Copilot's plan may also be a lower-case slug with `_`); otherwise a
+  generic label or `unrecognized` is shown. Codex plans come from Codex's
+  closed set, anything else is `unrecognized`. Failures are shown as
+  reason codes and nokori's own fixed messages.
 
 ## Human output (default)
 
@@ -494,7 +502,6 @@ These appear as `reason.code` of a failed provider, as the `reason` of an
 | `auth_rejected` | the vendor rejected the stored login (for example HTTP 401 or 403) |
 | `credential_expired` | the stored Claude Code login has expired; open Claude Code to renew it (nokori never refreshes it) |
 | `credential_unavailable` | the stored login could not be read (for example a locked or refused macOS Keychain) |
-| `keychain_config_dir_unsupported` | Keychain logins are not supported while `CLAUDE_CONFIG_DIR` is set |
 | `identity_unknown` | cannot determine the active Claude Code identity |
 | `timeout` | no answer before the deadline |
 | `protocol_error` | unexpected answer from the vendor (malformed, oversized line, early exit, unexpected shape) |
@@ -503,8 +510,8 @@ These appear as `reason.code` of a failed provider, as the `reason` of an
 | `http_status` | unexpected HTTP status (the number is in the message) |
 | `rate_limited` | HTTP 429; the source is not asked again before the cache period has passed |
 | `server_error` | HTTP 5xx |
-| `network_error` | the connection failed |
-| `tls_trust_unavailable` | no trusted TLS certificates were found |
+| `network_error` | the connection failed, including TLS verification (proxies from the environment are not used) |
+| `tls_trust_unavailable` | no trusted TLS certificates were found (`SSL_CERT_FILE`, then `NOKORI_CA_BUNDLE`, then the system bundle; a set variable without certificates fails closed) |
 | `response_too_large` | the answer exceeded the size limit |
 | `attribution_mismatch` | billing data was not attributed to exactly the configured user |
 | `billing_user_id_missing` | admin billing needs `providers.claude.billing.user_id` |

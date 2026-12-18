@@ -340,7 +340,7 @@ reasonP = A.withObject "reason" $ \o -> do
   where
     plainReasons =
       [ ReasonNotInstalled, ReasonStartFailed, ReasonNotLoggedIn, ReasonAuthRejected, ReasonCredentialExpired, ReasonCredentialUnavailable
-      , ReasonKeychainConfigDirUnsupported, ReasonIdentityUnknown, ReasonTimeout, ReasonProtocolError, ReasonRpcError
+      , ReasonIdentityUnknown, ReasonTimeout, ReasonProtocolError, ReasonRpcError
       , ReasonRateLimited, ReasonNetworkError, ReasonTlsTrustUnavailable, ReasonResponseTooLarge, ReasonAttributionMismatch
       , ReasonBillingUserIdMissing, ReasonBillingKeyNotConfigured, ReasonBillingKindUndecidable, ReasonNoSource, ReasonInternal
       ]
