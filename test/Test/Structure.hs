@@ -19,7 +19,13 @@ import Test.Tasty.HUnit (assertBool, testCase, (@?=))
 -- | Module prefixes that reach processes, and the one file allowed to use
 -- them.
 processModules :: [Text]
-processModules = ["System.Process", "System.Posix.Process", "System.Posix.Signals"]
+processModules = ["System.Process", "System.Posix.Process", "System.Posix.Signals", "System.Cmd", "Data.Streaming.Process"]
+
+-- | Modules that reach processes among others, named exactly (their
+-- submodules are not prefixes of each other): the System.Posix umbrella
+-- re-exports forkProcess and executeFile.
+processUmbrellas :: [Text]
+processUmbrellas = ["System.Posix"]
 
 -- | Module prefixes that reach the network or TLS.
 networkModules :: [Text]
@@ -132,9 +138,17 @@ violations files = concatMap check files
     plain path txt =
       [ path <> ": imports " <> T.unpack m
       | m <- imports txt
-      , any (`T.isPrefixOf` m) processModules
+      , any (`T.isPrefixOf` m) processModules || m `elem` processUmbrellas
       , path /= processSeam
       ]
+        -- only the HTTP seam names the constructor that takes an endpoint
+        <> [path <> ": names newHttpFor" | "newHttpFor" `T.isInfixOf` txt, path /= httpSeam]
+        -- directories are created with their mode, never with the umask's
+        <> [ path <> ": imports createDirectory from System.Directory"
+           | (m, items) <- importDecls txt
+           , m == "System.Directory"
+           , maybe True ("createDirectory" `elem`) items
+           ]
         <> [ path <> ": imports " <> T.unpack m
            | m <- imports txt
            , any (`T.isPrefixOf` m) networkModules
@@ -168,8 +182,8 @@ tests =
   testGroup
     "structure"
     [ testCase "only the seams reach processes and the network; GET only; no default trust loader" $ do
-        paths <- sourceFiles "src"
-        assertBool "the source tree was found" (processSeam `elem` paths && httpSeam `elem` paths && length paths >= 15)
+        paths <- (<>) <$> sourceFiles "src" <*> sourceFiles "app"
+        assertBool "the source tree was found" (processSeam `elem` paths && httpSeam `elem` paths && "app/Main.hs" `elem` paths && length paths >= 15)
         files <- forM paths $ \p -> (,) p <$> TIO.readFile p
         violations files @?= []
     , testCase "the check finds planted violations (control)" $ do
@@ -183,6 +197,18 @@ tests =
               , (httpSeam, seam <> "\nimport System.X509 (getSystemCertificateStore)\n")
               ]
         map (length . violations . pure) planted @?= [1, 1, 1, 1, 2, 2]
+    , testCase "process libraries in app/, System.Cmd, the System.Posix umbrella, newHttpFor and createDirectory are found (control)" $ do
+        let planted =
+              [ ("app/Main.hs", "module Main where\nimport System.Process (proc)\n")
+              , ("src/Nokori/Select.hs", "module X where\nimport System.Cmd (system)\n")
+              , ("src/Nokori/Select.hs", "module X where\nimport System.Posix (forkProcess, executeFile)\n")
+              , ("src/Nokori/Wiring.hs", "module X where\nx = newHttpFor\n")
+              , ("src/Nokori/Cache.hs", "module X where\nimport System.Directory (createDirectory, removeFile)\n")
+              , ("src/Nokori/Cache.hs", "module X where\nimport System.Directory\n")
+              , -- a submodule of the umbrella that does not reach processes (control)
+                ("src/Nokori/Cache.hs", "module X where\nimport System.Posix.Files (fileMode)\n")
+              ]
+        map (length . violations . pure) planted @?= [1, 1, 1, 1, 1, 1, 0]
     , testCase "the HTTP seam's import allowlist and context rule find planted violations (control)" $ do
         seam <- TIO.readFile httpSeam
         let planted =

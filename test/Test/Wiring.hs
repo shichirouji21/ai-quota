@@ -17,7 +17,7 @@ import Nokori.Model
 import Nokori.Seam.Process
 import Nokori.Wiring (globalDeadline, wiredFetch)
 import Test.Codex (redirect)
-import Test.Process (lockHeld)
+import Test.Process (goneSoon)
 import Test.Stub (installStubs)
 
 tests :: TestTree
@@ -47,8 +47,8 @@ tests =
             assertBool ("elapsed " <> show (t1 - t0)) (t1 - t0 >= 1 && t1 - t0 < 1 + 2 + 0.5)
             taken <- mapM doesFileExist [lock <> ".child", lock]
             assertBool "child and grandchild took their locks (control)" (and taken)
-            held <- mapM lockHeld [lock <> ".child", lock]
-            held @?= [False, False]
+            gone <- mapM goneSoon [lock <> ".child", lock]
+            gone @?= [True, True]
             -- the registry is closed: nothing more can start
             r <- capture (realProcesses reg defaultStopTimes) (Spec (dir </> "stub-print") ["x"] []) (Limits 5 100 100 100)
             assertBool "nothing starts after the sweep" (not (isRight r))

@@ -608,6 +608,10 @@ jobTests =
         (r2, _, _) <- runOnce f True (defaultEnv [(var, "")]) ModeAuto (addUTCTime 1 at)
         (runOutcome r1, reqs, runCache r2) @?= (Failed FailUnavailable ReasonCredentialUnavailable, [], Fresh)
         [c | c <- programs calls, "security" `isInfixOf` c] @?= []
+  , testCase "a shown request or capture carries no token" $ do
+      let shown = show (usageRequest "CANARY-TOKEN") <> show (Captured ExitSuccess "{\"accessToken\":\"CANARY-TOKEN\"}" "CANARY-ERR")
+      assertBool shown (not ("CANARY" `isInfixOf` shown))
+      assertBool shown ("authorization" `isInfixOf` shown && "stdout 30 bytes" `isInfixOf` shown)
   , testCase "short deadlines: 5 s for auth status and for each Keychain read" $
       map limitSeconds [authStatusLimits, keychainLimits] @?= [5, 5]
   , testCase "HTTP answers and failures" $ do
@@ -728,6 +732,13 @@ wiringTests =
       received <- (<>) <$> pure usage' <*> pure (identityJson <> credentialJson <> authJson)
       [c | c <- canaries, c `BS.isInfixOf` received] @?= canaries
       [c | c <- canaries, any (c `BS.isInfixOf`) texts] @?= []
+  , testCase "the configured admin key variable is removed from every Claude child" $ do
+      f <- newFake
+      let cfg = claudeOnly <> "[providers.claude.billing]\nadmin_key_env = \"SOME_ADMIN_KEY\"\n"
+      _ <- runProgram f cfg [] ["--no-cache"]
+      calls <- readIORef (fakeCalls f)
+      assertBool "Claude started programs (control)" (length calls >= 2)
+      assertBool (show (map specRemoveEnv calls)) (all (("SOME_ADMIN_KEY" `elem`) . specRemoveEnv) calls)
   , testCase "Claude disabled: no process, no file, no request" $ do
       f <- newFake
       (code, _, _) <- runProgram f "[providers.claude]\nenabled = false\n[providers.codex]\nenabled = false\n" [] ["--provider", "copilot", "--no-cache"]

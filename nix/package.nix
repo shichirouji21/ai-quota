@@ -61,7 +61,9 @@ let
     doInstallCheck = true;
     installCheckPhase = ''
       runHook preInstallCheck
-      NOKORI_EXE="$out/bin/nokori" ./dist/build/nokori-test/nokori-test --pattern '/executable/' --color=never --hide-progress
+      # The builder's output is a terminal: without TERM=dumb the test
+      # runner draws its result lines with terminal escapes.
+      TERM=dumb NOKORI_EXE="$out/bin/nokori" ./dist/build/nokori-test/nokori-test --pattern '/executable/' --color=never
       runHook postInstallCheck
     '';
   });

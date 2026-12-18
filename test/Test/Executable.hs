@@ -11,11 +11,12 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Control.Concurrent (threadDelay)
+import Control.Monad (forM_)
 import Data.Bits ((.&.))
 import Data.List (isPrefixOf, sortOn)
 import GHC.Clock (getMonotonicTime)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable, listDirectory, makeAbsolute)
-import System.Posix.Files (fileMode, getFileStatus)
+import System.Posix.Files (fileMode, getFileStatus, modificationTimeHiRes)
 import Test.Process (lockHeld)
 import Test.Stub (installStubs)
 import System.Environment (lookupEnv)
@@ -108,6 +109,11 @@ withHermetic action = withSystemTempDirectory "nokori-exe" $ \dir -> do
 invoke :: [(String, String)] -> [String] -> IO (ExitCode, Text, Text)
 invoke envs args = do
   exe <- nokoriExe
+  invokeProgram exe envs args
+
+-- | The same with another program in nokori's place.
+invokeProgram :: FilePath -> [(String, String)] -> [String] -> IO (ExitCode, Text, Text)
+invokeProgram exe envs args = do
   (Just hin, Just hout, Just herr, ph) <-
     createProcess (proc exe args) {env = Just envs, std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe}
   hClose hin
@@ -175,6 +181,8 @@ withScene act = withSystemTempDirectory "nokori-e2e" $ \dir -> do
           , ("NOKORI_STUB_GH_FIXTURE", ghFixture)
           , ("NOKORI_STUB_GH_RECORD", dir </> "gh.record")
           , ("NOKORI_STUB_GH_SENT", dir </> "gh.sent")
+          , ("NOKORI_STUB_STARTS", dir </> "starts.log")
+          , ("NOKORI_STUB_ENVLOG", dir </> "env.log")
           ]
       }
 
@@ -184,11 +192,15 @@ runIn scene overrides = invoke (overrides <> [kv | kv@(k, _) <- sceneEnv scene, 
 
 -- | How many times a stub vendor was started (from its record).
 starts :: Scene -> String -> IO Int
-starts scene vendor = do
-  let f = sceneDir scene </> (vendor <> ".record")
-      started = if vendor == "gh" then ("api" `BC.isPrefixOf`) else ("{\"id\":1," `BC.isPrefixOf`)
+starts scene vendor = length <$> startLines scene vendor
+
+-- | The command lines a stub vendor was started with: every start is
+-- recorded by the stub first thing, whatever its arguments.
+startLines :: Scene -> String -> IO [BS.ByteString]
+startLines scene vendor = do
+  let f = sceneDir scene </> "starts.log"
   exists <- doesFileExist f
-  if not exists then pure 0 else length . filter started . BC.lines <$> BS.readFile f
+  if not exists then pure [] else filter ((== BC.pack vendor) . BC.takeWhile (/= ' ')) . BC.lines <$> BS.readFile f
 
 -- | Replace the first occurrence.
 replaceOnce :: BS.ByteString -> BS.ByteString -> BS.ByteString -> BS.ByteString
@@ -212,9 +224,56 @@ filesUnder dir = do
         isDir <- doesDirectoryExist p
         if isDir then filesUnder p else (\b -> [(p, b)]) <$> BS.readFile p) names
 
+-- | What a series of runs left: stdout and stderr of each, and every
+-- file under the cache directory afterwards.
+data Collected = Collected
+  { collectedStdout :: [BS.ByteString]
+  , collectedStderr :: [BS.ByteString]
+  , collectedCache :: [BS.ByteString]
+  }
+
+allCollected :: Collected -> [BS.ByteString]
+allCollected c = collectedStdout c <> collectedStderr c <> collectedCache c
+
+-- | Run the program (nokori, or a stand-in) in the scene once per
+-- (variables, arguments) and collect everything a leak could reach.
+collectOutputs :: FilePath -> Scene -> [([(String, String)], [String])] -> IO Collected
+collectOutputs exe scene runs = do
+  results <- mapM (\(vars, args) -> invokeProgram exe (vars <> [kv | kv@(k, _) <- sceneEnv scene, k `notElem` map fst vars]) args) runs
+  cacheFiles <- filesUnder (sceneCache scene)
+  pure
+    Collected
+      { collectedStdout = [TE.encodeUtf8 o | (_, o, _) <- results]
+      , collectedStderr = [TE.encodeUtf8 e | (_, _, e) <- results]
+      , collectedCache = map snd cacheFiles
+      }
+
+canaries :: [BS.ByteString]
+canaries = ["CANARY", "canary", "alice", "ghu_", "CANARY-CODEX-STDERR", "CANARY-RPC-MESSAGE", "CANARY-STDERR"]
+
+-- | The canary runs: answers in every format with --debug, then failures
+-- whose stub output (an RPC message, stderr) carries canaries.
+canaryRuns :: FilePath -> [([(String, String)], [String])]
+canaryRuns canaryDir =
+  [(fixtures, args) | args <- [["--debug"], ["--json", "--debug"], ["--compact"], ["--statusline"]]]
+    <> [(failing, args) | args <- [["--debug", "--no-cache"], ["--json", "--debug", "--no-cache"]]]
+  where
+    fixtures = [("NOKORI_STUB_CODEX_FIXTURE", canaryDir </> "codex.json"), ("NOKORI_STUB_GH_FIXTURE", canaryDir </> "gh.json")]
+    failing =
+      [ ("NOKORI_STUB_CODEX", "rpc-error")
+      , ("NOKORI_STUB_GH", "not-logged-in")
+      , ("NOKORI_STUB_CODEX_STDERR", "CANARY-CODEX-STDERR token=sk-CANARY alice@example.com")
+      ]
+
+-- | Every file under a directory with its contents and modification time.
+filesWithTimes :: FilePath -> IO [(FilePath, BS.ByteString, Double)]
+filesWithTimes dir = do
+  fs <- filesUnder dir
+  mapM (\(p, b) -> (\st -> (p, b, realToFrac (modificationTimeHiRes st))) <$> getFileStatus p) fs
+
 -- | The canary scan: every canary found in the given texts.
 leaks :: [BS.ByteString] -> [BS.ByteString] -> [BS.ByteString]
-leaks canaries texts = [c | c <- canaries, any (c `BS.isInfixOf`) texts]
+leaks wanted texts = [c | c <- wanted, any (c `BS.isInfixOf`) texts]
 
 endToEndTests :: [TestTree]
 endToEndTests =
@@ -289,20 +348,20 @@ endToEndTests =
       ghFixture <- BS.readFile "test/fixtures/copilot/user_business.json"
       let codexCanary = replaceOnce "\"rateLimits\": {" "\"accountId\": \"CANARY-CODEX-ACCOUNT\", \"rateLimits\": {\"limitName\": \"CANARY-LIMIT-NAME\"," codexFixture
           ghCanary = replaceOnce "\"login\": \"REDACTED_USER\"" "\"login\": \"canary-alice-example\", \"organization_name\": \"CANARY Org Inc\", \"tracking\": \"ghu_CANARYTOKEN0123456789\"" ghFixture
-          canaries = ["CANARY", "canary", "alice", "ghu_", "CANARY-CODEX-STDERR", "CANARY-RPC-MESSAGE", "CANARY-STDERR"]
       BS.writeFile (canaryDir </> "codex.json") codexCanary
       BS.writeFile (canaryDir </> "gh.json") ghCanary
-      let fixtures = [("NOKORI_STUB_CODEX_FIXTURE", canaryDir </> "codex.json"), ("NOKORI_STUB_GH_FIXTURE", canaryDir </> "gh.json")]
-      answers <- mapM (runIn scene fixtures) [["--debug"], ["--json", "--debug"], ["--compact"], ["--statusline"]]
-      let stderrCanary = ("NOKORI_STUB_CODEX_STDERR", "CANARY-CODEX-STDERR token=sk-CANARY alice@example.com")
-      failures <- mapM (runIn scene [("NOKORI_STUB_CODEX", "rpc-error"), ("NOKORI_STUB_GH", "not-logged-in"), stderrCanary]) [["--debug", "--no-cache"], ["--json", "--debug", "--no-cache"]]
+      exe <- nokoriExe
+      collected <- collectOutputs exe scene (canaryRuns canaryDir)
       sent <- mapM (BS.readFile . (sceneDir scene </>)) ["codex.sent", "gh.sent"]
       -- each canary was in what the providers received
       leaks canaries sent @?= canaries
-      cacheFiles <- filesUnder (sceneCache scene)
-      assertBool "cache files written" (not (null cacheFiles))
-      let outputs = concat [[TE.encodeUtf8 o, TE.encodeUtf8 e] | (_, o, e) <- answers <> failures] <> map snd cacheFiles
-      leaks canaries outputs @?= []
+      assertBool "cache files written" (not (null (collectedCache collected)))
+      leaks canaries (allCollected collected) @?= []
+  , testCase "the canary scan finds a leak on stdout, on stderr and in the cache, through the same collection (control)" $ withScene $ \scene -> do
+      leaker <- makeAbsolute (sceneDir scene </> "bin" </> "stub-leak")
+      collected <- collectOutputs leaker scene [([("NOKORI_STUB_LEAK", "CANARY-LEAKED")], ["--debug"])]
+      map (leaks ["CANARY"]) [collectedStdout collected, collectedStderr collected, collectedCache collected]
+        @?= replicate 3 ["CANARY"]
   , testCase "a GitHub account without Copilot access, in every format" $ withScene $ \scene -> do
       noAccess <- makeAbsolute "test/fixtures/copilot/user_no_access.json"
       let run' = runIn scene [("NOKORI_STUB_GH_FIXTURE", noAccess)] . (["--provider", "copilot", "--no-cache"] <>)
@@ -329,14 +388,41 @@ endToEndTests =
   , testCase "no canary of the no-access answer leaves through any format, stderr or the cache" $ withScene $ \scene -> do
       noAccess <- makeAbsolute "test/fixtures/copilot/user_no_access.json"
       fixtureBytes <- BS.readFile noAccess
-      let canaries = ["CANARY", "canary", "alice", "98765432"]
-      leaks canaries [fixtureBytes] @?= canaries
+      let noAccessCanaries = ["CANARY", "canary", "alice", "98765432"]
+      leaks noAccessCanaries [fixtureBytes] @?= noAccessCanaries
       answers <- mapM (runIn scene [("NOKORI_STUB_GH_FIXTURE", noAccess)] . (["--provider", "copilot"] <>)) [["--debug"], ["--json", "--debug"], ["--compact"], ["--statusline"]]
       cacheFiles <- filesUnder (sceneCache scene)
       assertBool "the answer was cached" (not (null cacheFiles))
-      leaks canaries (concat [[TE.encodeUtf8 o, TE.encodeUtf8 e] | (_, o, e) <- answers] <> map snd cacheFiles) @?= []
-  , testCase "the canary scan finds a leak (control)" $
-      leaks ["CANARY"] ["ok", "a CANARY here"] @?= ["CANARY"]
+      leaks noAccessCanaries (concat [[TE.encodeUtf8 o, TE.encodeUtf8 e] | (_, o, e) <- answers] <> map snd cacheFiles) @?= []
+  , testCase "the vendor programs are started with exactly their arguments, once each" $ withScene $ \scene -> do
+      _ <- runIn scene [] ["--no-cache"]
+      (,) <$> startLines scene "codex" <*> startLines scene "gh"
+        >>= (@?= (["codex app-server --stdio"], ["gh api /copilot_internal/user -H Accept: application/json"]))
+  , testCase "the configured admin key variable reaches no vendor program; other variables do (control)" $ withScene $ \scene -> do
+      writeConfig scene "[providers.claude]\nenabled = false\n[providers.claude.billing]\nadmin_key_env = \"MY_ADMIN_KEY\"\n"
+      (code, _, _) <- runIn scene [("MY_ADMIN_KEY", "sk-ant-admin01-CANARY"), ("MY_OTHER_VAR", "x")] ["--no-cache"]
+      code @?= ExitSuccess
+      logged <- BC.lines <$> BS.readFile (sceneDir scene </> "env.log")
+      let byVendor v = [map BC.unpack (BC.words l) | l <- logged, (BC.pack v <> ":") `BS.isPrefixOf` l]
+      map (length . byVendor) ["codex", "gh"] @?= [1, 1]
+      forM_ (byVendor "codex" <> byVendor "gh") $ \names -> do
+        assertBool "the admin key variable is removed" ("MY_ADMIN_KEY" `notElem` names)
+        assertBool "another variable is passed (control)" ("MY_OTHER_VAR" `elem` names)
+  , testCase "--no-cache neither creates the cache nor touches an existing one" $ withScene $ \scene -> do
+      let dir = sceneCache scene </> "nokori-meter"
+      _ <- runIn scene [] ["--no-cache"]
+      created <- doesDirectoryExist (sceneCache scene)
+      _ <- runIn scene [] []
+      before <- filesWithTimes dir
+      threadDelay 20000
+      _ <- runIn scene [] ["--no-cache"]
+      after <- filesWithTimes dir
+      (created, length before, after == before) @?= (False, 2, True)
+  , testCase "started with SIGCHLD ignored, nokori still answers and leaves nothing behind" $ withScene $ \scene -> do
+      exe <- nokoriExe
+      launcher <- makeAbsolute (sceneDir scene </> "bin" </> "stub-exec-ignoring-sigchld")
+      r <- invokeProgram launcher (sceneEnv scene) [exe, "--statusline", "--no-cache"]
+      r @?= (ExitSuccess, "codex 5h:27% wk:59% | copilot premium:12%\n", "")
   , testCase "exit 1 when every provider fails" $ withScene $ \scene -> do
       r <- runIn scene [("NOKORI_STUB_CODEX", "malformed"), ("NOKORI_STUB_GH", "not-logged-in")] ["--statusline"]
       r @?= (ExitFailure 1, "codex err | copilot auth\n", "")

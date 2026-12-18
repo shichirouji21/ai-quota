@@ -91,11 +91,15 @@ examples = do
   pure
     [ ("human", renderHuman unicodeEnv sample)
     , ("human-seat", renderHuman asciiEnv seat)
+    , ("human-codex-limit-reached", renderHuman unicodeEnv [codexLimitReached])
+    , ("human-codex-daily-monthly", renderHuman unicodeEnv [codexDailyMonthly])
     , ("compact", renderCompact asciiEnv sample)
+    , ("compact-codex", renderCompact asciiEnv [codexLimitReached, codexDailyMonthly])
     , ("compact-failures", renderCompact asciiEnv failures)
     , ("statusline", renderStatusline sample)
     , ("statusline-seat", renderStatusline seat)
     , ("statusline-no-copilot-access", renderStatusline [assembleReport defaultConfig Copilot [answered SourceCopilotUser [(CopilotPremium, Absent (NotApplicable NaNoCopilotAccess))]]])
+    , ("statusline-codex", renderStatusline [codexLimitReached, codexDailyMonthly])
     , ("statusline-failures", renderStatusline failures)
     , ("json", renderJson at sample)
     , ("json-failure", renderJson at (take 1 failures))
@@ -106,6 +110,22 @@ examples = do
     unicodeEnv = RenderEnv at utcZone True
     asciiEnv = RenderEnv at utcZone False
     sample = [codexReport, copilotReport, claudeReport (Just 100)]
+    reached = Absent (Unknown (UnknownLimitReached ReachedMemberCreditsDepleted))
+    codexLimitReached =
+      assembleReport defaultConfig Codex
+        [ answeredFrom SourceCodexAppServer
+            (snapshot [(CodexFiveHour, reached), (CodexWeekly, reached)])
+              { snapPlan = Just "team"
+              , snapNotes = [NoteLimitReached ReachedMemberCreditsDepleted, NoteCredits CreditsNone]
+              }
+        ]
+    codexDailyMonthly =
+      assembleReport defaultConfig Codex
+        [ answered SourceCodexAppServer
+            [ (CodexFiveHour, window "daily" 12 (Just (utc 2026 12 18 0 0 0)) (Just 1440))
+            , (CodexWeekly, window "monthly" 34 (Just (utc 2027 1 1 0 0 0)) (Just 43200))
+            ]
+        ]
     seat =
       [ assembleReport defaultConfig Claude
           [ answered SourceClaudeSession

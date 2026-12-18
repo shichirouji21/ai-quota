@@ -17,7 +17,7 @@ import Control.Monad (forM_, forever)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
 import Data.List (sort)
-import System.Directory (createFileLink)
+import System.Directory (createDirectoryIfMissing, createFileLink)
 import System.Environment (getArgs, getEnvironment, getExecutablePath, getProgName, lookupEnv)
 import System.Exit (ExitCode (..), exitWith)
 import System.FilePath ((</>))
@@ -44,7 +44,7 @@ stubNames = ["stub", "codex", "gh", "claude", "security"]
 -- | @stub-<behavior>@ names select the behavior themselves; parameters
 -- come as arguments.
 byName :: [(String, String)]
-byName = [("stub-" <> b, b) | b <- ["print", "big", "env", "sleep", "ignore-term", "grandchild", "echo-lines", "hold", "detach", "detach-stderr", "exec-ignoring-sigchld"]]
+byName = [("stub-" <> b, b) | b <- ["print", "big", "env", "sleep", "ignore-term", "grandchild", "echo-lines", "hold", "detach", "detach-stderr", "exec-ignoring-sigchld", "leak"]]
 
 -- | Links to the test executable under every stub name, in the directory.
 installStubs :: FilePath -> IO ()
@@ -141,6 +141,15 @@ runStub chosen = do
             if held || n <= (0 :: Int) then pure () else threadDelay 10000 >> waitLock (n - 1)
       waitLock 500
       BS.hPut stdout "done"
+    -- a stand-in for a leaking nokori: NOKORI_STUB_LEAK on stdout, on
+    -- stderr and in a file of $XDG_CACHE_HOME/nokori-meter
+    "leak" -> do
+      text <- maybe "" BC.pack <$> lookupEnv "NOKORI_STUB_LEAK"
+      cache <- maybe "." id <$> lookupEnv "XDG_CACHE_HOME"
+      createDirectoryIfMissing True (cache </> "nokori-meter")
+      BS.writeFile (cache </> "nokori-meter" </> "leak.json") text
+      BS.hPut stdout text
+      BS.hPut stderr text
     -- ignore SIGCHLD, then become the program named by the first argument
     -- with the remaining arguments (the disposition survives exec)
     "exec-ignoring-sigchld" -> do

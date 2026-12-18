@@ -71,7 +71,19 @@ data Request = Request
   , requestQuery :: ![(ByteString, ByteString)]
   , requestHeaders :: ![(ByteString, ByteString)]
   }
-  deriving stock (Eq, Show)
+  deriving stock (Eq)
+
+-- | Shows the path and the names of query parameters and headers, never
+-- their values (the authorization header carries the token).
+instance Show Request where
+  showsPrec d r =
+    showParen (d > 10) $
+      showString "Request "
+        . showsPrec 11 (requestPath r)
+        . showString " query "
+        . showsPrec 11 (map fst (requestQuery r))
+        . showString " headers "
+        . showsPrec 11 (map fst (requestHeaders r))
 
 data Response = Response
   { responseStatus :: !Int

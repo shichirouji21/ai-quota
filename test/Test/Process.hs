@@ -2,6 +2,7 @@
 module Test.Process
   ( tests
   , lockHeld
+  , goneSoon
   ) where
 
 import Control.Concurrent (forkIO, threadDelay)
@@ -36,6 +37,13 @@ withStubs :: (FilePath -> Processes -> IO a) -> IO a
 withStubs act = withSystemTempDirectory "nokori-proc" $ \dir -> do
   installStubs dir
   bracket newRegistry (stopAll fast) $ \reg -> act dir (realProcesses reg fast)
+
+-- | Whether the holder of the lock is gone within 0.1 s: a member killed
+-- with SIGKILL stops being visible to kill(2) when it starts exiting, and
+-- the kernel releases its file locks a few milliseconds later (measured
+-- on macOS: under 12 ms). A member that was not killed keeps its lock.
+goneSoon :: FilePath -> IO Bool
+goneSoon lock = waitUntil 0.1 (not <$> lockHeld lock)
 
 -- | Whether some live process holds a write lock on the file (the kernel
 -- releases it when the holder dies; no process id is trusted).
@@ -107,7 +115,7 @@ tests =
           -- the program itself ended normally after 0.2 s: its output
           -- counts, and the grandchild is killed with its group at once
           fmap (\c -> (capturedExit c, capturedStdout c)) r @?= Right (ExitSuccess, "ready\n")
-          free <- not <$> lockHeld lock
+          free <- goneSoon lock
           assertBool "the grandchild is gone when the capture returns" free
     , testCase "a finished program's group member without pipes is killed; the capture returns at once" $ withStubs $ \d p ->
         stragglerCase d p "stub-detach"
@@ -195,7 +203,7 @@ stragglerCase d p stub = withSystemTempDirectory "lock" $ \tmp -> do
   fmap (\c -> (capturedExit c, capturedStdout c)) r @?= Right (ExitSuccess, "done")
   taken <- doesFileExist lock
   assertBool "the group member took its lock (control)" taken
-  free <- not <$> lockHeld lock
+  free <- goneSoon lock
   assertBool "the group member is gone when the capture returns" free
   assertBool ("returned after " <> show elapsed <> " s") (elapsed < 2)
 

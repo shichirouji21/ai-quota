@@ -138,6 +138,31 @@ Claude
                  scope   usage credits reported for this login; personal scope not verified
 ```
 
+Codex reporting a reached limit and no window data (here: a team
+workspace member whose credits are used up):
+
+<!-- example: human-codex-limit-reached -->
+```text
+NOKORI METER
+
+Codex
+  5h      unknown: limit reached: workspace out of credits (ask workspace owner to refill)
+  weekly  unknown: limit reached: workspace out of credits (ask workspace owner to refill)
+  plan    team
+  limit   limit reached: workspace out of credits (ask workspace owner to refill)
+```
+
+Codex windows of a day and of a month keep their own names:
+
+<!-- example: human-codex-daily-monthly -->
+```text
+NOKORI METER
+
+Codex
+  daily   █░░░░░░░░░   12.0% used  reset 00:00 (in 12h 0m)
+  monthly ███░░░░░░░   34.0% used  reset 00:00 (in 14d 12h)
+```
+
 A failed provider shows its status, nokori's message and the reason code:
 `  unavailable: codex is not installed or not on PATH [not_installed]`.
 
@@ -151,6 +176,12 @@ Unlimited quotas are left out, as in the default view and the status line.
 codex    5h 27% · weekly 59%, in 4h 20m
 copilot  premium_interactions 123/1000 (12% used)
 claude   5h n/a · weekly 54% · weekly (Fable) 12% · spend $41.28/~$100.00 (41.3% of informational budget), in 1d 20h
+```
+
+<!-- example: compact-codex -->
+```text
+codex    5h limit reached · weekly limit reached
+codex    daily 12% · monthly 34%, in 12h 0m
 ```
 
 <!-- example: compact-failures -->
@@ -199,6 +230,14 @@ its quota does not exist:
 <!-- example: statusline-no-copilot-access -->
 ```text
 copilot premium:n/a
+```
+
+Codex with a reached limit and no window data, then with a daily and a
+monthly window:
+
+<!-- example: statusline-codex -->
+```text
+codex 5h:!! wk:!! | codex day:12% mo:34%
 ```
 
 <!-- example: statusline-failures -->

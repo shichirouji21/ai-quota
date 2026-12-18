@@ -134,7 +134,9 @@ loopback = Endpoint False "127.0.0.1"
 
 plainTests :: [TestTree]
 plainTests =
-  [ testCase "a GET with its path, query and headers" $ withRecordingServer (respond 200 "{\"ok\":1}") $ \port _ reqs -> do
+  [ testCase "the production endpoint: TLS to api.anthropic.com, port 443" $
+      anthropic @?= Endpoint True "api.anthropic.com" 443
+  , testCase "a GET with its path, query and headers" $ withRecordingServer (respond 200 "{\"ok\":1}") $ \port _ reqs -> do
       http <- newHttpFor defaultHttpLimits (loopback port) Nothing
       r <- httpGet http (Request "/v1/organizations/analytics/cost" [("starting_at", "2026-12-01T00:00:00Z"), ("group_by[]", "actor")] [("x-api-key", "K")])
       r @?= Right (Response 200 "{\"ok\":1}")

@@ -7,13 +7,14 @@ import System.Environment (getArgs)
 import System.Exit (ExitCode (..), exitWith)
 
 import Nokori.App (run)
-import Nokori.Seam.Process (defaultStopTimes, newRegistry, stopAll)
+import Nokori.Seam.Process (defaultChildSignal, defaultStopTimes, newRegistry, stopAll)
 import Nokori.System (realWorld)
 import Nokori.Wiring (globalDeadline, realFetch)
 
 main :: IO ()
 main = do
   start <- getMonotonicTime
+  defaultChildSignal
   args <- map T.pack <$> getArgs
   registry <- newRegistry
   code <- run (realWorld (realFetch (start + globalDeadline) registry)) args `finally` stopAll defaultStopTimes registry

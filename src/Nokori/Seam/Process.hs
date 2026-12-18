@@ -23,6 +23,7 @@ module Nokori.Seam.Process
   , StopTimes (..)
   , defaultStopTimes
   , realProcesses
+  , defaultChildSignal
   ) where
 
 import Control.Concurrent (forkIO, threadDelay)
@@ -39,7 +40,7 @@ import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
 import System.IO (BufferMode (..), Handle, hClose, hFlush, hSetBinaryMode, hSetBuffering)
 import System.IO.Error (isDoesNotExistError)
-import System.Posix.Signals (Signal, nullSignal, signalProcessGroup, sigKILL, sigTERM)
+import System.Posix.Signals (Handler (Default), Signal, installHandler, nullSignal, sigCHLD, signalProcessGroup, sigKILL, sigTERM)
 import System.Posix.Types (CPid (..))
 import System.Process
   ( CreateProcess (..)
@@ -89,7 +90,17 @@ data Captured = Captured
   , capturedStdout :: !ByteString
   , capturedStderr :: !ByteString
   }
-  deriving stock (Eq, Show)
+  deriving stock (Eq)
+
+-- | Shows the exit status and the sizes of the output, never the output
+-- (a Keychain read prints the secret).
+instance Show Captured where
+  showsPrec d c =
+    showParen (d > 10) $
+      showString "Captured "
+        . showsPrec 11 (capturedExit c)
+        . showString (" stdout " <> show (BS.length (capturedStdout c)) <> " bytes")
+        . showString (" stderr " <> show (BS.length (capturedStderr c)) <> " bytes")
 
 -- | A conversation with a running program over stdin and stdout.
 data Session = Session
@@ -132,6 +143,12 @@ newtype Registry = Registry (MVar (Bool, [Child]))
 
 newRegistry :: IO Registry
 newRegistry = Registry <$> newMVar (True, [])
+
+-- | Restore the default disposition of SIGCHLD. A program started with
+-- SIGCHLD ignored would otherwise have its children reaped by the system,
+-- so that their exit status is lost and a capture cannot tell they ended.
+defaultChildSignal :: IO ()
+defaultChildSignal = void (installHandler sigCHLD Default Nothing)
 
 -- | Signal the child's group while the child is unreaped.
 signalChild :: Child -> Signal -> IO ()
