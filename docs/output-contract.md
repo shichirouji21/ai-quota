@@ -489,6 +489,7 @@ These appear as `reason.code` of a failed provider, as the `reason` of an
 | Code | Meaning |
 | --- | --- |
 | `not_installed` | the vendor's command-line tool is not installed or not on PATH |
+| `start_failed` | the vendor's command-line tool was found but could not be started |
 | `not_logged_in` | not logged in with the vendor's tool |
 | `auth_rejected` | the vendor rejected the stored login (for example HTTP 401 or 403) |
 | `credential_expired` | the stored Claude Code login has expired; open Claude Code to renew it (nokori never refreshes it) |

@@ -339,7 +339,7 @@ reasonP = A.withObject "reason" $ \o -> do
     _ -> enumP [(reasonCode r, r) | r <- plainReasons] code
   where
     plainReasons =
-      [ ReasonNotInstalled, ReasonNotLoggedIn, ReasonAuthRejected, ReasonCredentialExpired, ReasonCredentialUnavailable
+      [ ReasonNotInstalled, ReasonStartFailed, ReasonNotLoggedIn, ReasonAuthRejected, ReasonCredentialExpired, ReasonCredentialUnavailable
       , ReasonKeychainConfigDirUnsupported, ReasonIdentityUnknown, ReasonTimeout, ReasonProtocolError, ReasonRpcError
       , ReasonRateLimited, ReasonNetworkError, ReasonTlsTrustUnavailable, ReasonResponseTooLarge, ReasonAttributionMismatch
       , ReasonBillingUserIdMissing, ReasonBillingKeyNotConfigured, ReasonBillingKindUndecidable, ReasonNoSource, ReasonInternal

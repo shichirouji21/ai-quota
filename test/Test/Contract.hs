@@ -52,7 +52,7 @@ tests =
 allCodes :: [Text]
 allCodes =
   map reasonCode
-    [ ReasonNotInstalled, ReasonNotLoggedIn, ReasonAuthRejected, ReasonCredentialExpired
+    [ ReasonNotInstalled, ReasonStartFailed, ReasonNotLoggedIn, ReasonAuthRejected, ReasonCredentialExpired
     , ReasonCredentialUnavailable, ReasonKeychainConfigDirUnsupported, ReasonIdentityUnknown
     , ReasonTimeout, ReasonProtocolError, ReasonRpcError, ReasonExitStatus 1, ReasonHttpStatus 404
     , ReasonRateLimited, ReasonServerError 500, ReasonNetworkError, ReasonTlsTrustUnavailable

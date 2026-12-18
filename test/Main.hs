@@ -6,9 +6,11 @@ import Test.Tasty (defaultMain, testGroup)
 import qualified Test.App
 import qualified Test.Cache
 import qualified Test.Cli
+import qualified Test.Codex
 import qualified Test.Config
 import qualified Test.Contract
 import qualified Test.Coordinator
+import qualified Test.Copilot
 import qualified Test.Executable
 import qualified Test.Http
 import qualified Test.Money
@@ -44,6 +46,8 @@ runTests =
       , Test.Process.tests
       , Test.Cache.tests
       , Test.Coordinator.tests
+      , Test.Codex.tests
+      , Test.Copilot.tests
       , Test.Http.tests
       , Test.Structure.tests
       , Test.Render.tests

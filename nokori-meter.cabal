@@ -37,6 +37,9 @@ library
     Nokori.Json
     Nokori.Model
     Nokori.Money
+    Nokori.Provider.Codex
+    Nokori.Provider.Copilot
+    Nokori.Provider.Json
     Nokori.Render.Common
     Nokori.Render.Debug
     Nokori.Render.Human
@@ -68,6 +71,7 @@ library
     , http-client-tls     ^>=0.3
     , http-types
     , process
+    , scientific
     , text
     , time
     , tls                 ^>=2.1
@@ -92,9 +96,11 @@ test-suite nokori-test
     Test.App
     Test.Cache
     Test.Cli
+    Test.Codex
     Test.Config
     Test.Contract
     Test.Coordinator
+    Test.Copilot
     Test.Executable
     Test.Http
     Test.Money

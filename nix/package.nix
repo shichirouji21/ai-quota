@@ -19,7 +19,7 @@ let
   };
 
   # Haskell dependencies, shared with the development shell.
-  libraryDeps = p: with p; [ aeson bytestring case-insensitive containers crypton crypton-connection crypton-x509-store directory filepath http-client http-client-tls http-types process text time tls toml-parser tz unix ];
+  libraryDeps = p: with p; [ aeson bytestring case-insensitive containers crypton crypton-connection crypton-x509-store directory filepath http-client http-client-tls http-types process scientific text time tls toml-parser tz unix ];
   testDeps = p: with p; [ aeson crypton-x509-store directory filepath network process scientific tasty tasty-hunit tasty-quickcheck temporary tls unix ];
 
   # The library, the executable and the test suite. The test suite runs in

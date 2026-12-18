@@ -7,10 +7,13 @@ module Test.Stub
   ( stubMain
   , installStubs
   , stubEnvironment
+  , codexScenarios
+  , ghScenarios
   ) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, try)
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Control.Monad (forM_, forever)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
@@ -30,6 +33,7 @@ import System.Process (CreateProcess (..), StdStream (..), createProcess, proc)
 stubMain :: String -> Maybe String -> Maybe (IO ())
 stubMain name force
   | Just behavior <- lookup name [(n, b) | (n, b) <- byName] = Just (runStub (Just behavior))
+  | name `elem` codexScenarios || name `elem` ghScenarios = Just (runStub (Just name))
   | name `elem` stubNames || force == Just "1" = Just (runStub Nothing)
   | otherwise = Nothing
 
@@ -46,7 +50,17 @@ byName = [("stub-" <> b, b) | b <- ["print", "big", "env", "sleep", "ignore-term
 installStubs :: FilePath -> IO ()
 installStubs dir = do
   self <- getExecutablePath
-  forM_ (stubNames <> map fst byName) $ \n -> createFileLink self (dir </> n)
+  forM_ (stubNames <> map fst byName <> codexScenarios <> ghScenarios) $ \n -> createFileLink self (dir </> n)
+
+-- | Fake @gh api@ scenarios, also selectable by program name; the fixture
+-- file then comes as the argument after the four real ones.
+ghScenarios :: [String]
+ghScenarios = ["gh-" <> s | s <- ["ok", "not-logged-in", "401", "403", "404", "502", "other", "garbage", "hang"]]
+
+-- | Fake app-server scenarios, also selectable by program name; their
+-- record and fixture files then come as the arguments after @--stdio@.
+codexScenarios :: [String]
+codexScenarios = ["codex-" <> s | s <- ["ok", "rpc-error", "auth-error", "malformed", "oversized", "early-exit", "hang"]]
 
 -- | Environment entries that select a vendor stub's behavior and its
 -- record file.
@@ -113,6 +127,109 @@ runStub chosen = do
                 hFlush stdout
                 loop
       loop
+    b | Just scenario <- stripCodex b -> fakeCodex scenario
+    b | take 3 b == "gh-" -> fakeGh (drop 3 b)
     _ -> do
       BC.hPutStrLn stderr "unknown stub behavior"
       exitWith (ExitFailure 97)
+
+stripCodex :: String -> Maybe String
+stripCodex b = if take 6 b == "codex-" then Just (drop 6 b) else Nothing
+
+-- | The exact client messages a correct client sends, written out here by
+-- hand, not taken from the code under test.
+expectedCodexLines :: [BS.ByteString]
+expectedCodexLines =
+  [ "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"nokori-meter\",\"version\":\"1.0.0\"}}}"
+  , "{\"method\":\"initialized\"}"
+  , "{\"id\":2,\"method\":\"account/rateLimits/read\"}"
+  ]
+
+-- | A fake @codex app-server --stdio@. Every byte read from stdin is
+-- appended to NOKORI_STUB_RECORD. A line that is not the next expected
+-- client message records VIOLATION and ends the fake with status 3.
+fakeCodex :: String -> IO ()
+fakeCodex scenario = do
+  args <- getArgs
+  let fromArg i = if length args > i then Just (args !! i) else Nothing
+  recordFile <- maybe (fromArg 2) Just <$> lookupEnv "NOKORI_STUB_RECORD"
+  fixtureFile <- maybe (fromArg 3) Just <$> lookupEnv "NOKORI_STUB_FIXTURE"
+  fixture <- maybe (pure "{}") BS.readFile fixtureFile
+  buffer <- newIORef BS.empty
+  let rec bytes = maybe (pure ()) (`BS.appendFile` bytes) recordFile
+      say bytes = BS.hPut stdout (bytes <> "\n") >> hFlush stdout
+      -- the next line from stdin, recording raw bytes; Nothing at EOF
+      nextLine = do
+        buf <- readIORef buffer
+        case BS.elemIndex 10 buf of
+          Just i -> writeIORef buffer (BS.drop (i + 1) buf) >> pure (Just (BS.take i buf))
+          Nothing -> do
+            r <- try (BS.hGetSome stdin 65536)
+            case r of
+              Right chunk | not (BS.null chunk) -> rec chunk >> writeIORef buffer (buf <> chunk) >> nextLine
+              Right _ -> pure Nothing
+              Left (_ :: IOException) -> pure Nothing
+      expect n = do
+        l <- nextLine
+        case l of
+          Just line | line == expectedCodexLines !! n -> pure ()
+          Nothing -> exitWith (ExitFailure 4)
+          Just _ -> rec "\nVIOLATION\n" >> exitWith (ExitFailure 3)
+      noise =
+        mapM_ say
+          [ "{\"method\":\"account/rateLimits/updated\",\"params\":{}}"
+          , "{\"id\":99,\"result\":{\"other\":true}}"
+          , "{\"id\":\"srv-1\",\"method\":\"item/tool/requestUserInput\",\"params\":{}}"
+          , ""
+          ]
+      initialize = expect 0 >> noise >> say "{\"id\":1,\"result\":{\"userAgent\":\"stub\"}}"
+      readRequest = expect 1 >> expect 2
+      untilEof = do
+        l <- nextLine
+        case l of
+          Nothing -> pure ()
+          Just _ -> rec "\nVIOLATION\n" >> exitWith (ExitFailure 3)
+  case scenario of
+    "ok" -> do
+      initialize
+      readRequest
+      noise
+      say ("{\"id\":2,\"result\":" <> BC.filter (/= '\n') fixture <> "}")
+      untilEof
+    "rpc-error" -> do
+      initialize
+      readRequest
+      say "{\"id\":2,\"error\":{\"code\":-32601,\"message\":\"method not found CANARY-RPC-MESSAGE\"}}"
+      untilEof
+    "auth-error" -> do
+      initialize
+      readRequest
+      say "{\"id\":2,\"error\":{\"code\":-32000,\"message\":\"not authenticated; run codex login CANARY-RPC-MESSAGE\"}}"
+      untilEof
+    "malformed" -> expect 0 >> say "not json at all" >> untilEof
+    "oversized" -> expect 0 >> BS.hPut stdout (BC.replicate 2000000 'x') >> hFlush stdout >> sleepForever
+    "early-exit" -> expect 0
+    "hang" -> expect 0 >> sleepForever
+    _ -> exitWith (ExitFailure 98)
+
+-- | A fake @gh api /copilot_internal/user@: prints the fixture or fails as
+-- the scenario says. Its arguments are recorded to NOKORI_STUB_RECORD.
+fakeGh :: String -> IO ()
+fakeGh scenario = do
+  args <- getArgs
+  recordFile <- lookupEnv "NOKORI_STUB_RECORD"
+  maybe (pure ()) (\f -> BS.appendFile f (BC.pack (unwords (take 4 args)) <> "\n")) recordFile
+  fixtureFile <- maybe (if length args > 4 then Just (args !! 4) else Nothing) Just <$> lookupEnv "NOKORI_STUB_FIXTURE"
+  let failWith code err = BS.hPut stderr err >> exitWith (ExitFailure code)
+  case scenario of
+    "ok" -> maybe (pure "{}") BS.readFile fixtureFile >>= BS.hPut stdout
+    "not-logged-in" -> failWith 4 "To get started with GitHub CLI, please run:  gh auth login\nCANARY-STDERR\n"
+    "401" -> failWith 1 "gh: Bad credentials (HTTP 401)\nCANARY-STDERR\n"
+    "403" -> failWith 1 "gh: Resource not accessible by integration (HTTP 403)\nCANARY-STDERR\n"
+    "404" -> failWith 1 "gh: Not Found (HTTP 404)\n"
+    "502" -> failWith 1 "gh: Bad Gateway (HTTP 502)\n"
+    "other" -> failWith 7 "something else CANARY-STDERR\n"
+    "garbage" -> BS.hPut stdout "<html>not json</html>"
+    "hang" -> sleepForever
+    _ -> exitWith (ExitFailure 98)
+

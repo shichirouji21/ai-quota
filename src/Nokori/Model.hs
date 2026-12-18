@@ -135,6 +135,7 @@ failStatus = \case
 
 data Reason
   = ReasonNotInstalled
+  | ReasonStartFailed
   | ReasonNotLoggedIn
   | ReasonAuthRejected
   | ReasonCredentialExpired
@@ -163,6 +164,7 @@ data Reason
 reasonCode :: Reason -> Text
 reasonCode = \case
   ReasonNotInstalled -> "not_installed"
+  ReasonStartFailed -> "start_failed"
   ReasonNotLoggedIn -> "not_logged_in"
   ReasonAuthRejected -> "auth_rejected"
   ReasonCredentialExpired -> "credential_expired"
@@ -190,6 +192,7 @@ reasonCode = \case
 reasonMessage :: Reason -> Text
 reasonMessage = \case
   ReasonNotInstalled -> "the vendor's command-line tool is not installed"
+  ReasonStartFailed -> "the vendor's command-line tool could not be started"
   ReasonNotLoggedIn -> "not logged in with the vendor's tool"
   ReasonAuthRejected -> "the vendor rejected the stored login; log in again with the vendor's tool"
   ReasonCredentialExpired -> "the stored Claude Code login has expired; open Claude Code to renew it"

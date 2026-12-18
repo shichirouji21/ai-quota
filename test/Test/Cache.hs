@@ -85,7 +85,7 @@ genReason :: Gen Reason
 genReason =
   oneof
     [ elements
-        [ ReasonNotInstalled, ReasonNotLoggedIn, ReasonAuthRejected, ReasonCredentialExpired, ReasonCredentialUnavailable
+        [ ReasonNotInstalled, ReasonStartFailed, ReasonNotLoggedIn, ReasonAuthRejected, ReasonCredentialExpired, ReasonCredentialUnavailable
         , ReasonKeychainConfigDirUnsupported, ReasonIdentityUnknown, ReasonTimeout, ReasonProtocolError, ReasonRpcError
         , ReasonRateLimited, ReasonNetworkError, ReasonTlsTrustUnavailable, ReasonResponseTooLarge, ReasonAttributionMismatch
         , ReasonBillingUserIdMissing, ReasonBillingKeyNotConfigured, ReasonBillingKindUndecidable, ReasonNoSource, ReasonInternal
